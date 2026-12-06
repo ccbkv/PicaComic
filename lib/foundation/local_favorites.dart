@@ -375,6 +375,24 @@ List<String> _getTablesWithDB(Database db) {
       .toList();
 }
 
+/// 不是收藏文件夹的元数据表。
+///
+/// - `folder_sync` / `folder_order`：文件夹的同步状态与排序
+/// - `deleted_items`：删除墓碑（记录用户删掉了哪些收藏，见 [_checkAndCreate]）
+const Set<String> _metaTables = {
+  'folder_sync',
+  'folder_order',
+  'deleted_items',
+};
+
+/// 枚举「有哪些收藏夹」时用这个。
+///
+/// 必须排除元数据表，否则 `deleted_items` 会在 UI 上显示成一个名叫
+/// "deleted_items" 的收藏夹，点进去还会因为列名对不上而报错。
+List<String> _getFolderTablesWithDB(Database db) {
+  return _getTablesWithDB(db)..removeWhere(_metaTables.contains);
+}
+
 void _migrateFollowUpdatesFields(Database db, List<String> tables) {
   for (var table in tables) {
     var columns = db.select('PRAGMA table_info("$table");');
@@ -414,8 +432,31 @@ void _checkAndCreate(Database db) {
       );
     """);
   }
+  // 「删除墓碑」表：记录用户删掉的收藏条目。
+  //
+  // 为什么需要它：多设备同步用的是**并集合并**（SyncMerge.mergeFavoriteDb），
+  // 只增不减 —— 本机删掉一条，服务器/另一台设备上还留着，下次合并就把它
+  // 原样搬回来。表现就是「删了又回来，根本删不掉」。
+  //
+  // 有了这张表，删除就变成了一条**可以同步的记录**：合并时先看墓碑，
+  // 被标记删掉的条目不再从备份里补回来，本机已有的也会被清掉。
+  //
+  // 时间戳用于区分「删掉」和「删掉之后又重新收藏」：只有墓碑比条目的
+  // time 新，删除才算数；否则说明用户后来又把这本加回来了。
+  if (!tables.contains('deleted_items')) {
+    db.execute("""
+      create table deleted_items (
+        folder text,
+        target text,
+        type int,
+        deleted_time TEXT,
+        primary key (folder, target, type)
+      );
+    """);
+  }
   tables.remove('folder_sync');
   tables.remove('folder_order');
+  tables.remove('deleted_items');
   if (tables.isEmpty) return;
   var testTable = tables.first;
   var res = db.select("""
@@ -454,9 +495,7 @@ void _checkAndCreate(Database db) {
 }
 
 Map<String, dynamic> _readLocalFavoritesSnapshot(Database db) {
-  final folders = _getTablesWithDB(db)
-    ..remove('folder_sync')
-    ..remove('folder_order');
+  final folders = _getFolderTablesWithDB(db);
   final savedFolderOrder = <String, int>{
     for (final row in db.select("SELECT * FROM folder_order"))
       row['folder_name'] as String: row['order_value'] as int? ?? 0,
@@ -531,7 +570,12 @@ class LocalFavoritesManager {
   final Map<String, FavoriteType> _pendingTypes = {};
   Timer? _debounceTimer;
 
-  Future<void> init() async {
+  /// 加载收藏库。
+  ///
+  /// [merge] 透传给 [readData]。注意：**它已经不再决定「清不清空本机」**——
+  /// [readData] 现在恒定是合并语义，永远不会 DROP 本机收藏。参数保留只是
+  /// 为了不改动调用方签名，两种取值的行为已经一致。
+  Future<void> init({bool merge = false}) async {
     final snapshot = await DatabaseGateway.instance
         .isolateOp<Map<String, dynamic>>(_dbPath, (db) {
       _checkAndCreate(db);
@@ -547,7 +591,7 @@ class LocalFavoritesManager {
         (snapshot['folderSync'] as List)
             .map((e) => Map<String, dynamic>.from(e as Map)));
     _modifiedAfterLastCache = true;
-    await readData();
+    await readData(merge: merge);
   }
 
   void _runBackground(Future<void> operation, {bool upload = false}) {
@@ -602,11 +646,63 @@ class LocalFavoritesManager {
     Webdav.uploadData();
   }
 
+  /// 同步合并前调用：等本机所有挂起的写入落盘。
+  ///
+  /// 合并（[SyncMerge.mergeFavoriteDb]）是直接对 `local_favorite.db` 文件做
+  /// SQL 读写，必须确保此前排队中的写入都已经提交，否则会出现
+  /// 「刚加的收藏被合并进程覆盖掉」。
+  ///
+  /// 注意：本管理器不长期持有数据库连接（每次操作都经
+  /// [DatabaseGateway.isolateOp] 打开-用完-关闭），所以这里不需要 dispose，
+  /// 只需要把 `_lastWrite` 等干净。
+  ///
+  /// **必须有重入保护**：`_lastWrite` 的 future 内部可能 `await saveData()`
+  /// → `Webdav.uploadData()` → 上传前预合并 → 再次调到这里。没有这个守卫
+  /// 就会 `await` 自己那个还没结束的 future，形成死锁（同步永久挂起，
+  /// `Webdav._isOperating` 也永远为 true）。
+  bool _flushing = false;
+
+  Future<void> flushForMerge() async {
+    if (_flushing) {
+      // 已在刷写流程中（说明是上传预合并绕回来的），直接放行：
+      // 此刻挂起的写入本来就属于当前这轮，再等就是等自己。
+      return;
+    }
+    _flushing = true;
+    try {
+      // 防抖定时器里可能还压着一批写（onReadEnd 的 800ms 延迟提交），
+      // 合并期间它若触发就会与合并的 SQL 抢锁，先取消掉。
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      await _lastWrite;
+    } catch (e, s) {
+      LogManager.addLog(
+          LogLevel.error, "LocalFavoritesManager", "flushForMerge: $e\n$s");
+    } finally {
+      _flushing = false;
+    }
+  }
+
+  /// 合并结束后调用：丢弃内存快照，从磁盘重新加载。
+  ///
+  /// 合并过程改的是数据库文件，内存里的 `_comics` 等快照已经过期；
+  /// 不重载就会出现「数据已经合并进来了，UI 上却看不到」。
+  ///
+  /// 必须传 `merge: true`：否则若本机存在旧版 `localFavorite` json，
+  /// [readData] 会走 `clearAll()` 把刚合并好的库整盘清掉。
+  Future<void> reloadAfterMerge() async {
+    await init(merge: true);
+    updateUI();
+  }
+
   /// read data from json file or temp db.
   ///
-  /// This function will delete current database, then create a new one, finally
-  /// import data.
-  Future<void> readData() async {
+  /// **恒定合并**：只把本机没有的条目补进来，永不删除本机收藏。
+  /// 需要真正清空时走「设置 → 清除所有数据」，那条路径会显式调用 [clearAll]。
+  ///
+  /// [merge] 已不影响行为（[addComic] 内部本来就会跳过已存在的 target），
+  /// 保留参数仅为不改动调用方签名。
+  Future<void> readData({bool merge = false}) async {
     var file = File("${App.dataPath}/localFavorite");
     if (file.existsSync()) {
       Map<String, List<FavoriteItem>> allComics = {};
@@ -625,12 +721,38 @@ class LocalFavoritesManager {
           allComics[key] = comics.toList();
         }
 
-        await clearAll();
+        // 这里**不再 clearAll()**。
+        //
+        // 旧逻辑是「读到旧格式 localFavorite 就先把整库清空，再按 json 重建」，
+        // 而 clearAll() 会把所有收藏夹表 DROP 掉、只留 folder_sync /
+        // folder_order / deleted_items —— 一旦这个 json 是个**空的或残缺的**
+        // 旧备份（或者本机收藏比它新），用户看到的就是「收藏全没了，
+        // 但历史还在」（历史是另一个库，不受影响）。
+        //
+        // 多设备同步之后这个分支还会被走到：importData 会把备份里的
+        // `localFavorite` 拷到数据目录，紧接着 reloadAfterMerge() 重新读一遍。
+        // 只要中途出过任何岔子，下一次启动就会命中 clearAll，收藏直接清空。
+        //
+        // 改成恒定合并：只补本机没有的条目，永不删。
+        // 需要真正清空时走「设置 → 清除所有数据」的 clearAppdata()，
+        // 那条路径本来就会显式调用 clearAll()，语义清晰。
+        LogManager.addLog(LogLevel.info, "LocalFavoritesManager.readData",
+            "found legacy localFavorite json: "
+            "${allComics.length} folder(s), "
+            "${allComics.values.fold<int>(0, (s, v) => s + v.length)} item(s); "
+            "merging instead of replacing");
 
         for (var folder in allComics.keys) {
-          createFolder(folder, true);
+          if (!folderNames.contains(folder)) {
+            createFolder(folder, true);
+          }
           var comics = allComics[folder]!;
           for (int i = 0; i < comics.length; i++) {
+            // 合并模式：本机已有的条目跳过，避免把本机较新的数据冲掉。
+            if (merge &&
+                comicExists(folder, comics[i].target, comics[i].type.key)) {
+              continue;
+            }
             addComic(folder, comics[i]);
           }
         }
@@ -646,9 +768,7 @@ class LocalFavoritesManager {
           .isolateOp<Map<String, dynamic>>(file.path, (db) {
         final tables = _getTablesWithDB(db);
         final hasFolderOrder = tables.contains('folder_order');
-        final folders = List<String>.from(tables)
-          ..remove('folder_sync')
-          ..remove('folder_order');
+        final folders = _getFolderTablesWithDB(db);
         final tableFolders = List<String>.from(folders);
         final folderToOrder = <String, int>{};
         for (final folder in folders) {
@@ -989,6 +1109,20 @@ class LocalFavoritesManager {
           insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
           values (?, ?, ?, ?, ?, ?, ?, ?);
         """, values);
+        // 重新收藏时撤销墓碑：否则下次合并会按「已删除」把它再删一次，
+        // 表现为「加回来过一会儿又没了」。
+        // 必须按 _compatibleKeys 逐条撤销 —— 删除时是按每个兼容 type 各写
+        // 一条墓碑的，只撤销 type.key 会留下兄弟墓碑，照样把条目删掉。
+        try {
+          for (final k in comic.type._compatibleKeys) {
+            db.execute("""
+              delete from deleted_items
+              where folder == ? and target == ? and type == ?;
+            """, [folder, comic.target, k]);
+          }
+        } catch (_) {
+          // 旧库可能还没建这张表，忽略即可。
+        }
       }),
       upload: true,
     );
@@ -1053,6 +1187,27 @@ class LocalFavoritesManager {
       db.execute("""
         delete from folder_sync where folder_name == ?;
       """, [name]);
+      // 删文件夹前，先把里面每一条收藏都记成墓碑。
+      // 否则并集合并时，备份里的整个文件夹（连同里面所有条目）会原样复活 ——
+      // 用户看到的就是「删了一个收藏夹，同步一下它又回来了」。
+      try {
+        final rows = db.select('select target, type from "$name";');
+        // 用 epoch 毫秒而不是 getCurTime() 的本地时间字符串：
+        // 墓碑要跨设备比较，本地时间字符串在不同时区之间没有可比性。
+        final deletedAt = DateTime.now().millisecondsSinceEpoch.toString();
+        for (final row in rows) {
+          final target = row['target'];
+          final type = row['type'];
+          if (target == null || type == null) continue;
+          db.execute("""
+            insert or replace into deleted_items (folder, target, type, deleted_time)
+            values (?, ?, ?, ?);
+          """, [name, target, type, deletedAt]);
+        }
+      } catch (e) {
+        LogManager.addLog(LogLevel.error, "LocalFavorites",
+            "write folder tombstones failed: $e");
+      }
       db.execute("""
         drop table "$name";
       """);
@@ -1084,12 +1239,36 @@ class LocalFavoritesManager {
           delete from "$folder"
           where target == ? and type in (${List.filled(keys.length, '?').join(',')});
         """, [target, ...keys]);
+        // 记下「这条被删了」。
+        //
+        // 同步是并集合并（只增不减），不留墓碑的话，服务器或另一台设备上还
+        // 留着这条，下次合并就原样搬回来 —— 表现为「删了又回来，怎么都删不掉」。
+        // 有了墓碑，删除本身也成了一条可以同步的记录。
+        //
+        // 必须按 _compatibleKeys 逐个写：同一个收藏可能以「旧版 int key」或
+        // 「脚本 hashCode」的形式存在，而墓碑键是 (folder, target, type) 精确
+        // 匹配 —— 只写 type.key 会漏掉其它表示形式，删除下次合并照样被打回来。
+        //
+        // 时间戳用 epoch 毫秒：墓碑要跨设备比较，本地时间字符串在不同时区
+        // 之间没有可比性（SyncMerge._tombstoneWins 会归一化后比较）。
+        final deletedAt = DateTime.now().millisecondsSinceEpoch.toString();
+        for (final k in keys) {
+          db.execute("""
+            insert or replace into deleted_items (folder, target, type, deleted_time)
+            values (?, ?, ?, ?);
+          """, [folder, target, k, deletedAt]);
+        }
       }),
       upload: true,
     );
   }
 
   Future<void> clearAll() async {
+    // 这个函数会 DROP 掉所有收藏夹表，只在「清除所有数据」时才会被调用。
+    // 打一条日志是因为它一旦被意外触发，用户看到的就是「收藏全没了」，
+    // 事后必须能从日志里一眼看出是谁干的。
+    LogManager.addLog(LogLevel.warning, "LocalFavoritesManager",
+        "clearAll() called - dropping all favorite folders!");
     _debounceTimer?.cancel();
     _pendingTargets.clear();
     _pendingTypes.clear();

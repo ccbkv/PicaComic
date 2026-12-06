@@ -1007,15 +1007,26 @@ void syncDataSettings(BuildContext context) {
                       appdata.implicitData[15] = autoSync ? '1' : '0';
                       appdata.writeImplicitData();
 
-                      if (!autoSync) {
-                        App.globalBack();
-                        return;
-                      }
+                      // NOTE: manual upload/download is intentionally performed
+                      // even when auto-sync is off. Previously the button did
+                      // nothing at all in that case, which looked like a hang.
 
                       setState(() {
                         isTesting = true;
                       });
                       var configStr = "$url;$username;$pwd;$path";
+                      // 配置不完整（比如只填了地址、没填用户名/密码）时
+                      // _parseConfig 会返回 null，同步层直接当成「未配置」
+                      // 返回 true —— 用户会看到「上传成功」，其实一个字节都
+                      // 没传。这里先挡一道，给出明确提示。
+                      if (!Webdav.isConfigured(configStr)) {
+                        setState(() {
+                          isTesting = false;
+                        });
+                        showToast(
+                            message: "服务器地址不能为空，请检查 WebDAV 配置".tl);
+                        return;
+                      }
                       var res = upload
                           ? await Webdav.uploadData(configStr)
                           : await Webdav.downloadData(configStr);
@@ -1023,9 +1034,14 @@ void syncDataSettings(BuildContext context) {
                         setState(() {
                           isTesting = false;
                         });
-                        showToast(message: "Failed to sync data");
+                        showToast(
+                            message: (Webdav.lastError ??
+                                    (upload ? "上传失败" : "下载失败"))
+                                .tl);
                       } else {
                         App.globalBack();
+                        showToast(
+                            message: (upload ? "上传成功" : "下载成功").tl);
                       }
                     },
             ),
@@ -1194,15 +1210,23 @@ void syncDataSettings(BuildContext context) {
                           appdata.implicitData[15] = autoSync ? '1' : '0';
                           appdata.writeImplicitData();
 
-                          if (!autoSync) {
-                            App.globalBack();
-                            return;
-                          }
+                          // Manual upload/download runs regardless of the
+                          // auto-sync switch.
 
                           setState(() {
                             isTesting = true;
                           });
                           var configStr = "$url;$username;$pwd;$path";
+                          // 同上面的按钮：配置不完整时同步层会当成「未配置」
+                          // 返回 true，导致误报「上传成功」。
+                          if (!Webdav.isConfigured(configStr)) {
+                            setState(() {
+                              isTesting = false;
+                            });
+                            showToast(
+                                message: "服务器地址不能为空，请检查 WebDAV 配置".tl);
+                            return;
+                          }
                           var res = upload
                               ? await Webdav.uploadData(configStr)
                               : await Webdav.downloadData(configStr);
@@ -1210,9 +1234,14 @@ void syncDataSettings(BuildContext context) {
                             setState(() {
                               isTesting = false;
                             });
-                            showToast(message: "Failed to sync data");
+                            showToast(
+                                message: (Webdav.lastError ??
+                                        (upload ? "上传失败" : "下载失败"))
+                                    .tl);
                           } else {
                             App.globalBack();
+                            showToast(
+                                message: (upload ? "上传成功" : "下载成功").tl);
                           }
                         },
                 ),

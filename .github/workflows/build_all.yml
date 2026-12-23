@@ -48,6 +48,10 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
       - run: flutter pub get
+      - name: Patch legacy proguard-android.txt for AGP 9
+        run: |
+          find "${PUB_CACHE:-$HOME/.pub-cache}" \( -name "build.gradle" -o -name "build.gradle.kts" \) -print0 \
+            | xargs -0 -r sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g'
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:

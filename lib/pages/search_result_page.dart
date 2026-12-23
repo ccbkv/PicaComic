@@ -460,7 +460,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
             if (suggestionsController.entry != null) {
               suggestionsController.remove();
             }
-            final ScrollDirection direction = notification.scrollDelta! < 0
+            final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
                 ? ScrollDirection.forward
                 : ScrollDirection.reverse;
             var showFab = _showFab;
@@ -641,7 +641,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
           if (suggestionsController.entry != null) {
             suggestionsController.remove();
           }
-          final ScrollDirection direction = notification.scrollDelta! < 0
+          final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
               ? ScrollDirection.forward
               : ScrollDirection.reverse;
           var showFab = _showFab;
@@ -968,10 +968,10 @@ class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  double get maxExtent => minHeight;
+  double get minExtent => minHeight;
 
   @override
-  double get minExtent => max(maxHeight, minHeight);
+  double get maxExtent => max(maxHeight, minHeight);
 
   @override
   bool shouldRebuild(SliverPersistentHeaderDelegate oldDelegate) {
@@ -1055,8 +1055,16 @@ class _Suggestions extends StatefulWidget {
 }
 
 class _SuggestionsState extends State<_Suggestions> {
+  @override
+  void dispose() {
+    if (identical(widget.controller._state, this)) {
+      widget.controller._state = null;
+    }
+    super.dispose();
+  }
+
   void update() {
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override

@@ -1,0 +1,126 @@
+name: Build All Platforms
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Build Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Accept Android licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaComic-Android
+          path: build/app/outputs/flutter-apk/*.apk
+
+  windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    env:
+      CL: /utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nuget/setup-nuget@v2
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Package Windows bundle
+        shell: pwsh
+        run: |
+          $releaseDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "build/windows/runner/Release"
+          }
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath "PicaComic-Windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaComic-Windows
+          path: PicaComic-Windows-x64.zip
+
+  linux:
+    name: Build Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libwebkit2gtk-4.1-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release
+      - name: Package Linux bundle
+        run: |
+          tar -czf PicaComic-Linux-x64.tar.gz -C build/linux/x64/release bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaComic-Linux
+          path: PicaComic-Linux-x64.tar.gz
+
+  ios:
+    name: Build iOS (unsigned IPA)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "${{ github.workspace }}/build/ios/iphoneos/Payload"
+          cp -R "${{ github.workspace }}/build/ios/iphoneos/Runner.app" "${{ github.workspace }}/build/ios/iphoneos/Payload/"
+          cd "${{ github.workspace }}/build/ios/iphoneos"
+          zip -r app-ios.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaComic-iOS
+          path: build/ios/iphoneos/app-ios.ipa
+
+  macos:
+    name: Build macOS (app)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Package macOS app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/macos/Build/Products/Release/pica_comic.app \
+            PicaComic-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaComic-macOS
+          path: PicaComic-macOS.zip

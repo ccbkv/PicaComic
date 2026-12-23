@@ -34,16 +34,18 @@ class _DownloadingPageState extends State<DownloadingPage> {
   }
 
   void onChange() {
-    if(downloadManager.error) {
+    if (!mounted) return;
+    if (downloadManager.error) {
       setState(() {});
     } else if (downloadManager.downloading.length != comics.length) {
       rebuild();
-    } else if (key.currentState != null){
-      key.currentState!.updateUi();
+    } else {
+      key.currentState?.updateUi();
     }
   }
 
   void rebuild() {
+    if (!mounted) return;
     key = GlobalKey<_DownloadingTileState>();
     setState(() {
       comics = List.from(downloadManager.downloading);
@@ -54,34 +56,8 @@ class _DownloadingPageState extends State<DownloadingPage> {
 
   @override
   Widget build(BuildContext context) {
-    var widgets = <Widget>[];
-    for (var i in comics) {
-      var key = Key(i.id);
-      if(i == comics.first) {
-        key = this.key;
-      }
-
-      widgets.add(_DownloadingTile(
-        comic: i,
-        cancel: () {
-          showConfirmDialog(
-            context: context,
-            title: "取消".tl,
-            content: "取消下载任务?".tl,
-            onConfirm: () {
-              setState(() {
-                downloadManager.cancel(i.id);
-              });
-            },
-          );
-        },
-        onComicPositionChange: rebuild,
-        key: key,
-      ));
-    }
-
     final body = ListView.builder(
-        itemCount: downloadManager.downloading.length + 1,
+        itemCount: comics.length + 1,
         padding: EdgeInsets.zero,
         itemBuilder: (context, index) {
           if (index == 0) {
@@ -176,7 +152,25 @@ class _DownloadingPageState extends State<DownloadingPage> {
                 height: 48,
                 child: headerChild);
           } else {
-            return widgets[index - 1];
+            final i = comics[index - 1];
+            return _DownloadingTile(
+              comic: i,
+              cancel: () {
+                showConfirmDialog(
+                  context: context,
+                  title: "取消".tl,
+                  content: "取消下载任务?".tl,
+                  onConfirm: () {
+                    if (!mounted) return;
+                    setState(() {
+                      downloadManager.cancel(i.id);
+                    });
+                  },
+                );
+              },
+              onComicPositionChange: rebuild,
+              key: index == 1 ? key : ValueKey(i.id),
+            );
           }
         });
 
@@ -231,7 +225,8 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   }
 
   void updateStatistic() {
-    if(comic != DownloadManager().downloading.first) {
+    if (DownloadManager().downloading.isEmpty ||
+        comic != DownloadManager().downloading.first) {
       return;
     }
     comic = DownloadManager().downloading.first;
@@ -247,6 +242,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   }
 
   void updateUi() {
+    if (!mounted) return;
     setState(() {
       updateStatistic();
     });
@@ -365,7 +361,8 @@ class _DownloadingTileState extends State<_DownloadingTile> {
 
   String getProgressText() {
     if (pagesCount == null) {
-      if (comic == DownloadManager().downloading.first) {
+      final queue = DownloadManager().downloading;
+      if (queue.isNotEmpty && comic == queue.first) {
         return "获取图片信息...".tl;
       } else {
         return "";

@@ -18,7 +18,9 @@ import 'package:html/parser.dart' as html;
 import 'package:html/dom.dart' as dom;
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart' show JmSettings;
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:pointycastle/api.dart';
@@ -69,8 +71,9 @@ class JsEngine with _JSEngineApi {
   }
 
   static void reset() {
+    final old = _cache;
     _cache = null;
-    _cache?.dispose();
+    old?.dispose();
     JsEngine().init();
   }
 
@@ -79,14 +82,19 @@ class JsEngine with _JSEngineApi {
       return;
     }
     try {
-      _dio ??= logDio(BaseOptions(
-          responseType: ResponseType.plain, validateStatus: (status) => true));
-      final cookieJar = SingleInstanceCookieJar.instance;
-      if (cookieJar != null) {
-        _cookieJar ??= cookieJar;
-        _dio!.interceptors.add(CookieManagerSql(cookieJar));
+      if (_dio == null) {
+        _dio = logDio(BaseOptions(
+            responseType: ResponseType.plain, validateStatus: (status) => true));
+        final cookieJar = SingleInstanceCookieJar.instance;
+        if (cookieJar != null) {
+          _cookieJar = cookieJar;
+          _dio!.interceptors.add(CookieManagerSql(cookieJar));
+        }
+        _dio!.interceptors.add(CloudflareInterceptor());
+      } else if (_cookieJar == null && SingleInstanceCookieJar.instance != null) {
+        _cookieJar = SingleInstanceCookieJar.instance;
+        _dio!.interceptors.add(CookieManagerSql(_cookieJar!));
       }
-      _dio!.interceptors.add(CloudflareInterceptor());
       _closed = false;
       _engine = FlutterQjs();
       _engine!.dispatch();
@@ -142,19 +150,78 @@ class JsEngine with _JSEngineApi {
               }
               return ComicSource.find(message["key"])?.isLogin ?? false;
             }
-          case 'jm_ui':
+          case 'UI':
             {
-              if (message["key"] != "jm") return null;
               switch (message["function"]) {
-                case "supported":
-                  return true;
                 case "showMessage":
                   showToast(message: message["message"].toString());
                   return null;
                 case "showDialog":
                   final context = App.globalContext;
                   if (context == null) return null;
-                  final actions = List<String>.from(message["actions"]);
+                  final actions = List<String>.from(message["actions"] ?? []);
+                  return showDialog<int>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: Text(message["title"].toString()),
+                      content: SingleChildScrollView(
+                        child: Text(message["content"].toString()),
+                      ),
+                      actions: [
+                        for (var i = 0; i < actions.length; i++)
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(i),
+                            child: Text(actions[i]),
+                          ),
+                      ],
+                    ),
+                  );
+              }
+              return null;
+            }
+          case 'jm_ui':
+            {
+              if (message["key"] != "jm") return null;
+              switch (message["function"]) {
+                case "supported":
+                  return true;
+                case "getDomains":
+                  return JmNetwork.domains
+                      .map(JmNetwork.extractHost)
+                      .where((e) => e.isNotEmpty)
+                      .toList();
+                case "getCurrentDomain":
+                  return JmNetwork.extractHost(JmNetwork().baseUrl);
+                case "getWebDomain":
+                  return JmNetwork.webDomain;
+                case "openDomainSelector":
+                  final context = App.globalContext;
+                  if (context == null) return null;
+                  return JmSettings.showDomainSelector(
+                    context,
+                    fetchLatest: true,
+                  ).then(
+                    (selected) => selected == null
+                        ? null
+                        : JmNetwork.extractHost(selected),
+                  );
+                case "openWebDomainSelector":
+                  final context = App.globalContext;
+                  if (context == null) return null;
+                  return JmSettings.showWebDomainSelector(
+                    context,
+                    fetchLatest: true,
+                  );
+                case "dailyCheckIn":
+                  final isTask = message["isTask"] == true;
+                  return JmSettings.daily(!isTask);
+                case "showMessage":
+                  showToast(message: message["message"].toString());
+                  return null;
+                case "showDialog":
+                  final context = App.globalContext;
+                  if (context == null) return null;
+                  final actions = List<String>.from(message["actions"] ?? []);
                   return showDialog<int>(
                     context: context,
                     builder: (context) => AlertDialog(
@@ -201,9 +268,12 @@ class JsEngine with _JSEngineApi {
               String dataKey = message["data_key"];
               var data = message["data"];
               var source = ComicSource.sources
-                  .firstWhere((element) => element.key == key);
-              source.data[dataKey] = data;
-              source.saveData();
+                  .firstWhereOrNull((element) => element.key == key);
+              if (source != null) {
+                source.data[dataKey] = data;
+                source.saveData();
+              }
+              return null;
             }
           case 'delete_data':
             {
@@ -213,6 +283,7 @@ class JsEngine with _JSEngineApi {
                   .firstWhereOrNull((element) => element.key == key);
               source?.data.remove(dataKey);
               source?.saveData();
+              return null;
             }
           case 'load_setting':
             {
@@ -312,7 +383,7 @@ class JsEngine with _JSEngineApi {
 
     try {
       var headers = Map<String, dynamic>.from(req["headers"] ?? {});
-      if (headers["user-agent"] == null && headers["User-Agent"] == null) {
+      if (!headers.keys.any((k) => k.toLowerCase() == "user-agent")) {
         headers["User-Agent"] = webUA;
       }
       // Always use bytes responseType to avoid Content-Type parsing issues
@@ -357,6 +428,7 @@ class JsEngine with _JSEngineApi {
   }
 
   void dispose() {
+    clear();
     _cache = null;
     _closed = true;
     _engine?.close();
@@ -665,20 +737,22 @@ mixin class _JSEngineApi {
         case "aes-cfb":
           if (!isEncode) {
             var key = _toUint8List(data["key"]);
+            var iv = _toUint8List(data["iv"]);
             var blockSize = data["blockSize"];
             var valueBytes = _toUint8List(value);
             var cipher = CFBBlockCipher(AESEngine(), blockSize);
-            cipher.init(false, KeyParameter(key));
+            cipher.init(false, ParametersWithIV(KeyParameter(key), iv));
             return cipher.process(valueBytes).toList();
           }
           return null;
         case "aes-ofb":
           if (!isEncode) {
             var key = _toUint8List(data["key"]);
+            var iv = _toUint8List(data["iv"]);
             var blockSize = data["blockSize"];
             var valueBytes = _toUint8List(value);
             var cipher = OFBBlockCipher(AESEngine(), blockSize);
-            cipher.init(false, KeyParameter(key));
+            cipher.init(false, ParametersWithIV(KeyParameter(key), iv));
             return cipher.process(valueBytes).toList();
           }
           return null;

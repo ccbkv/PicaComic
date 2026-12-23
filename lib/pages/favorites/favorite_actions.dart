@@ -407,8 +407,8 @@ Future<void> importNetworkFolder(
     var existingSync = syncs.firstWhereOrNull(
       (s) => s.folderName == resultName && s.key == source,
     );
-    if (existingSync == null || 
-        existingSync.syncDataObj['folderId'] != folderID) {
+    if (existingSync == null ||
+        (existingSync.syncDataObj['folderId'] ?? '') != (folderID ?? '')) {
       showToast(message: "Folder already exists".tl);
       return;
     }

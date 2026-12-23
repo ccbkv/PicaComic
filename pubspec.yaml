@@ -170,6 +170,12 @@ flutter:
     - assets/tags.json
     - assets/translation.json
     - assets/init.js
+    - assets/pixibb.js
+    - assets/cosplaytele.js
+    - assets/hentaiclub.js
+    - assets/hentaicosplay.js
+    - assets/nudecosplay.js
+    - assets/xiuren.js
     - assets/tags_tw.json
     - assets/opencc.txt
     - doc/guide.zh.md

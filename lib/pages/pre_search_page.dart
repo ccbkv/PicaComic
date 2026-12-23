@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
@@ -117,7 +116,7 @@ class _FloatingSearchBarState extends State<_FloatingSearchBar> {
   }
 }
 
-class _GlassFloatingSearchBar extends StatelessWidget {
+class _GlassFloatingSearchBar extends StatefulWidget {
   const _GlassFloatingSearchBar({
     required this.supportingText,
     required this.onFinish,
@@ -133,91 +132,112 @@ class _GlassFloatingSearchBar extends StatelessWidget {
   final FocusNode? focusNode;
 
   @override
+  State<_GlassFloatingSearchBar> createState() =>
+      _GlassFloatingSearchBarState();
+}
+
+class _GlassFloatingSearchBarState extends State<_GlassFloatingSearchBar> {
+  bool _hasText = false;
+
+  void _syncHasText() {
+    final next = widget.controller.text.isNotEmpty;
+    if (next != _hasText && mounted) {
+      setState(() => _hasText = next);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _hasText = widget.controller.text.isNotEmpty;
+    widget.controller.addListener(_syncHasText);
+  }
+
+  @override
+  void didUpdateWidget(covariant _GlassFloatingSearchBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncHasText);
+      _hasText = widget.controller.text.isNotEmpty;
+      widget.controller.addListener(_syncHasText);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncHasText);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
+    final isDark = theme.brightness == Brightness.dark;
 
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final hasText = controller.text.isNotEmpty;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12) +
-              const EdgeInsets.only(top: 8),
-          child: GlassSearchableBottomBar(
-            tabs: [
-              GlassBottomBarTab(
-                label: '',
-                icon: Icon(
-                  Icons.arrow_back,
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white
-                      : null,
-                ),
-                activeIcon: Icon(
-                  Icons.arrow_back,
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white
-                      : null,
-                ),
-              ),
-            ],
-            selectedIndex: 0,
-            isSearchActive: true,
-            onTabSelected: (_) => context.pop(),
-            searchConfig: GlassSearchBarConfig(
-              onSearchToggle: (active) {
-                if (!active) {
-                  context.pop();
-                }
-              },
-              hintText: supportingText,
-              controller: controller,
-              focusNode: focusNode,
-              onChanged: onChanged,
-              onSubmitted: onFinish,
-              textInputAction: TextInputAction.search,
-              autoFocusOnExpand: false,
-              expandWhenActive: true,
-              showsCancelButton: false,
-              hintStyle: textTheme.bodyLarge?.apply(
-                color: colorScheme.onSurfaceVariant,
-              ),
-              trailingBuilder: (_) => IconButton(
-                icon: Icon(hasText ? Icons.clear_rounded : Icons.search),
-                iconSize: hasText ? 18 : 22,
-                onPressed: () {
-                  if (hasText) {
-                    controller.clear();
-                    onChanged?.call('');
-                  } else {
-                    onFinish(controller.text);
-                  }
-                },
+    // Use lightweight GlassSurface instead of GlassSearchableBottomBar wrapped
+    // in ListenableBuilder, which triggered heavy shader captures and repeated
+    // full rebuilds on every focus/selection change (causing desktop hangs).
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12) +
+          const EdgeInsets.only(top: 8),
+      child: GlassSurfaceLite(
+        borderRadius: 32,
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        backgroundColor:
+            colorScheme.primaryContainer.withValues(alpha: isDark ? 0.28 : 0.36),
+        child: Row(
+          children: [
+            Tooltip(
+              message: "返回".tl,
+              child: IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => context.pop(),
               ),
             ),
-            showIndicator: false,
-            barHeight: 48,
-            searchBarHeight: 48,
-            tabWidth: 48,
-            horizontalPadding: 0,
-            verticalPadding: 0,
-            spacing: 8,
-            tabPadding: EdgeInsets.zero,
-            iconSize: 24,
-            settings: LiquidGlassSettings(
-              blur: 10,
-              glassColor: colorScheme.primaryContainer.withValues(alpha: 0.16),
-              thickness: 12,
-              lightIntensity: 0.8,
-              ambientStrength: theme.brightness == Brightness.dark ? 0.22 : 0.34,
-              chromaticAberration: 0,
-              specularSharpness: GlassSpecularSharpness.soft,
+            Expanded(
+              child: Center(
+                child: TextField(
+                  controller: widget.controller,
+                  focusNode: widget.focusNode,
+                  onChanged: widget.onChanged,
+                  decoration: InputDecoration(
+                    isCollapsed: true,
+                    border: InputBorder.none,
+                    hintText: widget.supportingText,
+                    hintStyle: textTheme.bodyLarge?.apply(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: widget.onFinish,
+                ),
+              ),
             ),
-          ),
-        );
-      },
+            if (_hasText)
+              Tooltip(
+                message: "clear",
+                child: IconButton(
+                  icon: const Icon(Icons.clear_rounded),
+                  iconSize: 18,
+                  onPressed: () {
+                    widget.controller.clear();
+                    widget.onChanged?.call('');
+                  },
+                ),
+              ),
+            Tooltip(
+              message: "search",
+              child: IconButton(
+                icon: const Icon(Icons.search),
+                onPressed: () => widget.onFinish(widget.controller.text),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -456,8 +476,10 @@ class PreSearchPage extends StatelessWidget {
                     },
                     controller: controller,
                     onChanged: (s) {
-                      findSuggestions();
-                      searchController.update([1, 100]);
+                      searchController.debounceSuggestions(() {
+                        findSuggestions();
+                        searchController.update([1, 100]);
+                      });
                     },
                     focusNode: _focusNode,
                   )
@@ -469,8 +491,10 @@ class PreSearchPage extends StatelessWidget {
                     },
                     controller: controller,
                     onChanged: (s) {
-                      findSuggestions();
-                      searchController.update([1, 100]);
+                      searchController.debounceSuggestions(() {
+                        findSuggestions();
+                        searchController.update([1, 100]);
+                      });
                     },
                     focusNode: _focusNode,
                   ),
@@ -607,7 +631,7 @@ class PreSearchPage extends StatelessWidget {
                 controller.text.replaceLast(words[words.length - 1], "");
           }
           if (text.contains(" ")) {
-            if (logic.target == '3' &&
+            if (logic.target == 'hitomi' &&
                 ["male", "female", "language"].contains(type?.name)) {
               text = text.replaceAll(" ", '_');
               text = "${type?.name}:$text";
@@ -615,7 +639,7 @@ class PreSearchPage extends StatelessWidget {
               text = "\"$text\"";
             }
           }
-          if (logic.target == '1') {
+          if (logic.target == 'ehentai') {
             if (type != null) {
               controller.text += "${type.name}:$text ";
             } else {
@@ -930,6 +954,12 @@ class PreSearchPage extends StatelessWidget {
   }
 
   Widget buildHistoryItem(String history, PreSearchController logic) {
+    void deleteItem() {
+      appdata.searchHistory.remove(history);
+      appdata.writeSearchHistory();
+      logic.update(["history"]);
+    }
+
     return Flyout(
       enableLongPress: true,
       enableSecondaryTap: true,
@@ -945,9 +975,7 @@ class PreSearchPage extends StatelessWidget {
                 ),
               ),
               onPressed: () {
-                appdata.searchHistory.remove(history);
-                logic.update(["history"]);
-                appdata.writeHistory();
+                deleteItem();
                 App.globalBack();
               },
               child: Text("确认".tl),
@@ -960,13 +988,26 @@ class PreSearchPage extends StatelessWidget {
         child: SizedBox(
           width: double.infinity,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                history,
-                style: const TextStyle(fontSize: 16),
-              ),
+            padding: const EdgeInsets.only(left: 16, right: 4, top: 2, bottom: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      history,
+                      style: const TextStyle(fontSize: 16),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: "删除".tl,
+                  onPressed: deleteItem,
+                ),
+              ],
             ),
           ),
         ),
@@ -1043,7 +1084,6 @@ class PreSearchPage extends StatelessWidget {
               onPressed: () {
                 appdata.searchHistory.clear();
                 appdata.writeSearchHistory();
-                appdata.writeHistory();
                 logic.update(["history"]);
                 App.globalBack();
               },

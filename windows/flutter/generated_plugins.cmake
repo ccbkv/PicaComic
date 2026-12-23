@@ -9,12 +9,13 @@ list(APPEND FLUTTER_PLUGIN_LIST
   dynamic_color
   file_selector_windows
   flutter_inappwebview_windows
+  flutter_onnxruntime
   flutter_qjs
   local_auth_windows
   screen_retriever
-  share_plus
   sqlite3_flutter_libs
   url_launcher_windows
+  share_plus
   window_manager
 )
 

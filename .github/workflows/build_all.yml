@@ -1,7 +1,28 @@
 name: Build All Platforms
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      android:
+        description: 'Build Android (APK)'
+        type: boolean
+        default: true
+      windows:
+        description: 'Build Windows (x64)'
+        type: boolean
+        default: false
+      linux:
+        description: 'Build Linux (x64)'
+        type: boolean
+        default: false
+      ios:
+        description: 'Build iOS (unsigned IPA)'
+        type: boolean
+        default: false
+      macos:
+        description: 'Build macOS (app)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,6 +30,7 @@ permissions:
 jobs:
   android:
     name: Build Android (APK)
+    if: ${{ inputs.android }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +48,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
       - run: flutter pub get
-      - run: flutter build apk --release --android-skip-build-dependency-validation
+      - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
           name: PicaComic-Android
@@ -34,6 +56,7 @@ jobs:
 
   windows:
     name: Build Windows (x64)
+    if: ${{ inputs.windows }}
     runs-on: windows-latest
     env:
       CL: /utf-8 /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
@@ -61,6 +84,7 @@ jobs:
 
   linux:
     name: Build Linux (x64)
+    if: ${{ inputs.linux }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +108,7 @@ jobs:
 
   ios:
     name: Build iOS (unsigned IPA)
+    if: ${{ inputs.ios }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +131,7 @@ jobs:
 
   macos:
     name: Build macOS (app)
+    if: ${{ inputs.macos }}
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4

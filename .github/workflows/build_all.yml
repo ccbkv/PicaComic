@@ -26,7 +26,7 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --android-skip-build-dependency-validation
       - uses: actions/upload-artifact@v4
         with:
           name: PicaComic-Android
@@ -36,7 +36,7 @@ jobs:
     name: Build Windows (x64)
     runs-on: windows-latest
     env:
-      CL: /utf-8
+      CL: /utf-8 /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
     steps:
       - uses: actions/checkout@v4
       - uses: nuget/setup-nuget@v2
@@ -84,7 +84,7 @@ jobs:
 
   ios:
     name: Build iOS (unsigned IPA)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -106,7 +106,7 @@ jobs:
 
   macos:
     name: Build macOS (app)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2

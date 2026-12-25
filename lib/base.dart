@@ -114,7 +114,7 @@ class Appdata {
     "000000", //82 内置漫画源启用状态,
     "1", //83 完全隐藏屏蔽的作品
     "0", //84 纯黑色模式
-    "www.cdntwice.org,www.cdnsha.org,www.cdnaspa.cc,www.cdnntr.cc", //85 jm api domains
+    "https://www.cdnhth.club,https://www.cdngwc.cc,https://www.cdngwc.net,https://www.cdngwc.club", //85 jm api domains
     "https://cdn-msp.jmapiproxy3.cc", //86 jm image url
     "gold-usergeneratedcontent.net", //87 hitomi cdn url
     "0", //88
@@ -732,6 +732,53 @@ class Appdata {
         settings[13] = "0";
       }
 
+      // 清理并分离 JM 的 API 域名与 Web 访问域名：
+      // - settings[85] 仅保留真正支持加密 JSON API 的域名（移除纯网页域名与旧 CDN）
+      // - settings[56] 保存 Web 访问域名（默认 https://18comic.vip）
+      final rawApiList = settings[85]
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final prevIdx = int.tryParse(settings[17]) ?? 0;
+      final prevHost = (prevIdx >= 0 && prevIdx < rawApiList.length)
+          ? JmNetwork.normalizeDomain(rawApiList[prevIdx])
+          : '';
+      var cleanedApiDomains = rawApiList
+          .where((e) => !JmNetwork.isLikelyWebOnlyDomain(e))
+          .where((e) =>
+              !e.contains("www.cdntwice.org") &&
+              !e.contains("www.cdnsha.org") &&
+              !e.contains("www.cdnaspa.") &&
+              !e.contains("www.cdnntr.cc") &&
+              !e.contains("www.cdnplaystation6."))
+          .map(JmNetwork.normalizeDomain)
+          .toSet()
+          .toList();
+      if (cleanedApiDomains.isEmpty) {
+        settings[85] = JmNetwork.builtInApiDomains.join(',');
+        settings[17] = "0";
+        await updateSettings(false);
+      } else {
+        final joined = cleanedApiDomains.join(',');
+        if (settings[85] != joined) {
+          settings[85] = joined;
+          await updateSettings(false);
+        }
+        final remapped = prevHost.isEmpty ? -1 : cleanedApiDomains.indexOf(prevHost);
+        if (remapped >= 0 && remapped != prevIdx) {
+          settings[17] = remapped.toString();
+          await updateSettings(false);
+        } else if (prevIdx < 0 || prevIdx >= cleanedApiDomains.length) {
+          settings[17] = "0";
+          await updateSettings(false);
+        }
+      }
+      if (settings[56].trim().isEmpty) {
+        settings[56] = JmNetwork.builtInDomains.first;
+        await updateSettings(false);
+      }
+
       // 内置漫画源强制禁用并持久化, 确保旧版本读取同一设置文件时也是禁用状态
       if (settings[82] != "000000") {
         settings[82] = "000000";
@@ -766,10 +813,7 @@ class Appdata {
 
   Future<void> writeData([bool sync = true]) async {
     await writeImplicitData();
-    if (sync) {
-      Webdav.uploadData();
-    }
-    await updateSettings();
+    await updateSettings(sync);
     if (!App.isAndroid) {
       var s = await SharedPreferences.getInstance();
       await s.setStringList("firstUse", firstUse);
@@ -1072,10 +1116,29 @@ class _Settings {
     appdata.updateSettings(false);
   }
 
-  List<String> get jmApiDomains => appdata.settings[85].split(',');
+  List<String> get jmApiDomains {
+    final domains = appdata.settings[85]
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .where((e) => !JmNetwork.isLikelyWebOnlyDomain(e))
+        .map(JmNetwork.normalizeDomain)
+        .toSet()
+        .toList();
+    return domains.isEmpty
+        ? List<String>.from(JmNetwork.builtInApiDomains)
+        : domains;
+  }
 
   set jmApiDomains(List<String> domains) {
-    appdata.settings[85] = domains.join(',');
+    final cleaned = domains
+        .map((e) => JmNetwork.normalizeDomain(e))
+        .where((e) => e.isNotEmpty)
+        .where((e) => !JmNetwork.isLikelyWebOnlyDomain(e))
+        .toSet()
+        .toList();
+    appdata.settings[85] =
+        (cleaned.isEmpty ? JmNetwork.builtInApiDomains : cleaned).join(',');
   }
 
   String get jmImgUrlIndex =>

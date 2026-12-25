@@ -485,79 +485,112 @@ class SetExplorePages extends StatefulWidget {
 }
 
 class _SetExplorePagesState extends State<SetExplorePages> {
+  late List<String> _pages;
+  var scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _pages = appdata.appSettings.explorePages
+        .where((e) => e.trim().isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
+  bool _changed = false;
+
+  void _savePages() {
+    _changed = true;
+    appdata.appSettings.explorePages = List<String>.from(_pages);
+    appdata.updateSettings();
+  }
+
   @override
   void dispose() {
-    appdata.updateSettings();
-    Future.microtask(() {
-      MyApp.updater?.call();
-    });
+    scrollController.dispose();
+    if (_changed) {
+      Future.microtask(() {
+        MyApp.updater?.call();
+      });
+    }
     super.dispose();
   }
 
-  Widget buildItem(String i) {
-    if(App.isFluent){
+  Widget buildItem(String i, int index, Set<String> allSet) {
+    final displayTitle = allSet.contains(i) ? i.tl : "(无效) ${i.tl}";
+    final dragHandle = ReorderableDragStartListener(
+      index: index,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Icon(
+          App.isFluent ? fluent.FluentIcons.drag_object : Icons.drag_handle,
+        ),
+      ),
+    );
+    if (App.isFluent) {
       Widget removeButton = Padding(
-        padding: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.only(right: 4),
         child: fluent.IconButton(
-            onPressed: () {
-              setState(() {
-                var config = appdata.appSettings.explorePages;
-                config.remove(i);
-                appdata.appSettings.explorePages = config;
-              });
-            },
-            icon: const Icon(fluent.FluentIcons.delete)),
+          onPressed: () {
+            setState(() {
+              _pages.removeAt(index);
+            });
+            _savePages();
+          },
+          icon: const Icon(fluent.FluentIcons.delete),
+        ),
       );
 
       return fluent.ListTile(
-        title: Text(i.tl),
-        key: Key(i),
+        title: Text(displayTitle),
+        key: ValueKey('sep_$i'),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             removeButton,
-            const Icon(fluent.FluentIcons.drag_object),
+            dragHandle,
           ],
         ),
       );
     }
     Widget removeButton = Padding(
-      padding: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.only(right: 4),
       child: IconButton(
-          onPressed: () {
-            setState(() {
-              var config = appdata.appSettings.explorePages;
-              config.remove(i);
-              appdata.appSettings.explorePages = config;
-            });
-          },
-          icon: const Icon(Icons.delete)),
+        tooltip: "移除".tl,
+        onPressed: () {
+          setState(() {
+            _pages.removeAt(index);
+          });
+          _savePages();
+        },
+        icon: const Icon(Icons.delete_outline),
+      ),
     );
 
     return ListTile(
-      title: Text(i.tl),
-      key: Key(i),
+      title: Text(displayTitle),
+      key: ValueKey('sep_$i'),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           removeButton,
-          const Icon(Icons.drag_handle),
+          dragHandle,
         ],
       ),
     );
   }
 
   Widget buildNotShowPageSelector(String i, BuildContext context) {
-    if(App.isFluent){
+    if (App.isFluent) {
       var widget = fluent.ListTile(title: Text(i.tl), key: Key(i));
       return InkWell(
         child: widget,
         onTap: () {
           App.back(context);
           setState(() {
-            appdata.appSettings.explorePages = appdata.appSettings.explorePages
-              ..add(i);
+            _pages.add(i);
           });
+          _savePages();
         },
       );
     }
@@ -567,16 +600,12 @@ class _SetExplorePagesState extends State<SetExplorePages> {
       onTap: () {
         App.back(context);
         setState(() {
-          appdata.appSettings.explorePages = appdata.appSettings.explorePages
-            ..add(i);
+          _pages.add(i);
         });
+        _savePages();
       },
     );
   }
-
-  var reorderWidgetKey = UniqueKey();
-  var scrollController = ScrollController();
-  final _key = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -587,53 +616,49 @@ class _SetExplorePagesState extends State<SetExplorePages> {
         allPages.add(page.title);
       }
     }
+    final allSet = allPages.toSet();
     for (var i in allPages) {
-      if (!appdata.appSettings.explorePages.contains(i)) {
+      if (!_pages.contains(i)) {
         notShowPages.add(i);
       }
     }
+    final hasInvalid = _pages.any((e) => !allSet.contains(e));
 
-    var tiles =
-        appdata.appSettings.explorePages.map((e) => buildItem(e)).toList();
-
-    var view = ReorderableBuilder(
-      key: reorderWidgetKey,
+    var view = ReorderableListView.builder(
       scrollController: scrollController,
-      longPressDelay: App.isDesktop
-          ? const Duration(milliseconds: 100)
-          : const Duration(milliseconds: 500),
-      dragChildBoxDecoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        boxShadow: const [
-          BoxShadow(
-              color: Colors.black12,
-              blurRadius: 5,
-              offset: Offset(0, 2),
-              spreadRadius: 2)
-        ],
+      buildDefaultDragHandles: false,
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).padding.bottom + 24,
       ),
-      onReorder: (reorderFunc) {
+      itemCount: _pages.length,
+      onReorder: (oldIndex, newIndex) {
         setState(() {
-          appdata.appSettings.explorePages =
-              List.from(reorderFunc(appdata.appSettings.explorePages));
+          if (newIndex > oldIndex) {
+            newIndex -= 1;
+          }
+          final item = _pages.removeAt(oldIndex);
+          _pages.insert(newIndex, item);
         });
+        _savePages();
       },
-      children: tiles,
-      builder: (children) {
-        return GridView(
-          key: _key,
-          controller: scrollController,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 1,
-            mainAxisExtent: 48,
-          ),
-          children: children,
-        );
-      },
+      itemBuilder: (context, index) => buildItem(_pages[index], index, allSet),
     );
     return PopUpWidgetScaffold(
       title: "探索页面".tl,
       tailing: [
+        if (hasInvalid)
+          Tooltip(
+            message: "清理失效项".tl,
+            child: IconButton(
+              icon: const Icon(Icons.cleaning_services_outlined),
+              onPressed: () {
+                setState(() {
+                  _pages.removeWhere((e) => !allSet.contains(e));
+                });
+                _savePages();
+              },
+            ),
+          ),
         if (notShowPages.isNotEmpty)
           IconButton(
             onPressed: () {
@@ -722,38 +747,41 @@ void clearUserData(BuildContext context) {
 }
 
 void exportDataSetting(BuildContext context) {
+  final outerContext = context;
   void export(bool includeDownloads) async {
-    var dialog = showLoadingDialog(context, allowCancel: false);
-    var res = await runExportData(includeDownloads);
-    if (context.mounted) {
-      if (res) {
-        dialog.close();
-        showToast(message: "成功导出".tl);
-      } else {
-        dialog.close();
-        showToast(message: "导出失败".tl);
-      }
+    final hostContext = outerContext.mounted ? outerContext : App.globalContext;
+    if (hostContext == null) return;
+    var dialog = showLoadingDialog(hostContext, allowCancel: false);
+    bool res = false;
+    try {
+      res = await runExportData(includeDownloads);
+    } catch (e) {
+      showToast(message: e.toString());
+    } finally {
+      dialog.close();
     }
+    showToast(message: res ? "成功导出".tl : "导出失败".tl);
   }
 
   if (App.isFluent) {
     fluent.showDialog(
         context: context,
-        builder: (context) => fluent.ContentDialog(
+        builder: (dialogContext) => fluent.ContentDialog(
               title: Text("导出用户数据".tl),
               content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl),
               actions: [
                 fluent.Button(
-                    onPressed: () => App.globalBack(), child: Text("取消".tl)),
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: Text("取消".tl)),
                 fluent.Button(
                     onPressed: () {
-                      App.globalBack();
+                      Navigator.of(dialogContext).pop();
                       export(false);
                     },
                     child: Text("导出不含下载的数据".tl)),
                 fluent.FilledButton(
                     onPressed: () {
-                      App.globalBack();
+                      Navigator.of(dialogContext).pop();
                       export(true);
                     },
                     child: Text("导出所有数据".tl))
@@ -764,19 +792,19 @@ void exportDataSetting(BuildContext context) {
 
   showDialog(
       context: context,
-      builder: (context) => ContentDialog(
+      builder: (dialogContext) => ContentDialog(
             title: "导出用户数据".tl,
             content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl).paddingHorizontal(16).paddingVertical(8),
             actions: [
               Button.text(
                   onPressed: () {
-                    App.globalBack();
+                    Navigator.of(dialogContext).pop();
                     export(false);
                   },
                   child: Text("导出不含下载的数据".tl)),
               Button.filled(
                   onPressed: () {
-                    App.globalBack();
+                    Navigator.of(dialogContext).pop();
                     export(true);
                   },
                   child: Text("导出所有数据".tl))
@@ -785,25 +813,30 @@ void exportDataSetting(BuildContext context) {
 }
 
 void importDataSetting(BuildContext context) {
+  final outerContext = context;
   showDialog(
       context: context,
-      builder: (context) => ContentDialog(
+      builder: (dialogContext) => ContentDialog(
             title: "导入用户数据".tl,
             content: Text("${"将导入设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据, 现在的所有数据将会被覆盖".tl}"
                 "\n${"如果导入的数据中包含下载数据, 则当前的下载数据也将被覆盖".tl}").paddingHorizontal(16).paddingVertical(8),
             actions: [
               Button.filled(
-                  onPressed: () {
-                    App.globalBack();
-                    var dialog = showLoadingDialog(context, allowCancel: false);
-                    importData().then((v) {
+                  onPressed: () async {
+                    Navigator.of(dialogContext).pop();
+                    final hostContext =
+                        outerContext.mounted ? outerContext : App.globalContext;
+                    if (hostContext == null) return;
+                    var dialog = showLoadingDialog(hostContext, allowCancel: false);
+                    bool v = false;
+                    try {
+                      v = await importData();
+                    } catch (e) {
+                      showToast(message: e.toString());
+                    } finally {
                       dialog.close();
-                      if (v) {
-                        showToast(message: "成功导入".tl);
-                      } else {
-                        showToast(message: "导入失败".tl);
-                      }
-                    });
+                    }
+                    showToast(message: v ? "成功导入".tl : "导入失败".tl);
                   },
                   child: Text("继续".tl))
             ],
@@ -813,7 +846,10 @@ void importDataSetting(BuildContext context) {
 void syncDataSettings(BuildContext context) {
   var configs = ["", "", "", ""];
   if (appdata.settings[45] != "") {
-    configs = appdata.settings[45].split(';');
+    final parts = appdata.settings[45].split(';');
+    for (int i = 0; i < 4 && i < parts.length; i++) {
+      configs[i] = parts[i];
+    }
   }
   String url = configs[0];
   String username = configs[1];

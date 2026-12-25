@@ -292,9 +292,7 @@ class LoadingDialogController {
       return;
     }
     closed = true;
-    if (closeDialog == null) {
-      Future.microtask(closeDialog!);
-    } else {
+    if (closeDialog != null) {
       closeDialog!();
     }
   }

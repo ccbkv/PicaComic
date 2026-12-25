@@ -52,35 +52,39 @@ class ComicSourceParser {
     );
   }
 
-  Future<ComicSource> createAndParse(String js, String fileName) async{
-    if(!fileName.endsWith("js")){
-      fileName = "$fileName.js";
+  Future<ComicSource> createAndParse(String js, String fileName) async {
+    var sanitized = fileName.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_');
+    if (!sanitized.endsWith(".js")) {
+      sanitized = "$sanitized.js";
     }
-    var file = File("${App.dataPath}/comic_source/$fileName");
-    if(file.existsSync()){
+    final stem = sanitized.substring(0, sanitized.length - 3);
+    var file = File("${App.dataPath}/comic_source/$sanitized");
+    if (file.existsSync()) {
       int i = 0;
-      while(file.existsSync()){
-        file = File("${App.dataPath}/comic_source/$fileName($i).js");
+      while (file.existsSync()) {
+        file = File("${App.dataPath}/comic_source/$stem($i).js");
         i++;
       }
     }
     await file.writeAsString(js);
-    try{
+    try {
       return await parse(js, file.path);
     } catch (e) {
-      await file.delete();
+      if (await file.exists()) await file.delete();
       rethrow;
     }
   }
 
   Future<ComicSource> parse(String js, String filePath) async {
     js = js.replaceAll("\r\n", "\n");
-    var line1 = js.split('\n')
-        .firstWhereOrNull((element) => element.trim().startsWith("class "));
-    if(line1 == null || !line1.startsWith("class ") || !line1.contains("extends ComicSource")){
+    var line1 = js.split('\n').firstWhereOrNull((element) =>
+        element.trim().startsWith("class ") &&
+        element.contains("extends ComicSource"));
+    if (line1 == null) {
       throw ComicSourceParseException("Invalid Content");
     }
-    var className = line1.split("class")[1].split("extends ComicSource").first;
+    var className =
+        line1.trim().split("class")[1].split("extends ComicSource").first;
     className = className.trim();
     JsEngine().runCode("""
       (() => {
@@ -90,13 +94,17 @@ class ComicSourceParser {
     """);
     _name = JsEngine().runCode("this['temp'].name")
         ?? (throw ComicSourceParseException('name is required'));
-    var key = JsEngine().runCode("this['temp'].key")
-        ?? (throw ComicSourceParseException('key is required'));
+    var rawKey = JsEngine().runCode("this['temp'].key");
+    if (rawKey is! String || rawKey.isEmpty) {
+      throw ComicSourceParseException('key is required');
+    }
+    final key = rawKey;
     var version = JsEngine().runCode("this['temp'].version")
         ?? (throw ComicSourceParseException('version is required'));
     var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
     var url = JsEngine().runCode("this['temp'].url");
-    var matchBriefIdRegex = JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
+    var matchBriefIdRegex =
+        JsEngine().runCode("this['temp'].comic?.matchBriefIdRegex");
     var idMatcherStr = JsEngine().runCode("this['temp'].idMatcher") ??
         JsEngine().runCode("this['temp'].comic?.idMatcher");
     RegExp? idMatcher;
@@ -106,18 +114,18 @@ class ComicSourceParser {
       } catch (_) {}
     }
     // Check for enableTagsTranslate at root level or in comic config (Venera compatibility)
-    var enableTagsTranslate = JsEngine().runCode("this['temp'].enableTagsTranslate") ?? 
-                              JsEngine().runCode("this['temp'].comic?.enableTagsTranslate") ?? 
+    var enableTagsTranslate = JsEngine().runCode("this['temp'].enableTagsTranslate") ??
+                              JsEngine().runCode("this['temp'].comic?.enableTagsTranslate") ??
                               false;
-    if(minAppVersion != null){
-      if(compareSemVer(minAppVersion, appVersion.split('-').first)){
+    if (minAppVersion != null) {
+      if (compareSemVer(minAppVersion, appVersion.split('-').first)) {
         throw ComicSourceParseException("minAppVersion $minAppVersion is required");
       }
     }
-    // Remove existing source with same key to allow JS plugins to override built-in sources
-    ComicSource.sources.removeWhere((source) => source.key == key);
     _key = key;
     _checkKeyValidation();
+    // Remove existing source with same key only after validation succeeds
+    ComicSource.sources.removeWhere((source) => source.key == key);
 
     JsEngine().runCode("""
       ComicSource.sources.$_key = this['temp'];
@@ -183,19 +191,51 @@ class ComicSourceParser {
       builtInSource.data = source.data;
     }
 
+    final initKey = _key!;
     Future.delayed(const Duration(milliseconds: 50), () {
-      // Initialize apiDomains for JM source if not defined (Venera compatibility)
-      JsEngine().runCode("""
-        (function() {
-          var temp = ComicSource.sources.$_key;
-          if (temp && typeof temp.constructor !== 'undefined' && 
-              typeof temp.constructor.apiDomains === 'undefined' &&
-              typeof temp.constructor.fallbackServers !== 'undefined') {
-            temp.constructor.apiDomains = temp.constructor.fallbackServers;
-          }
-        })()
-      """);
-      JsEngine().runCode("ComicSource.sources.$_key.init()");
+      try {
+        if (initKey == 'jm') {
+          // Override JM domains and check-in so online JS source shares the
+          // unified Dart-side API domain list, Web domain selector, and dailyChk
+          // instead of hitting upstream BytePlus TOS or stale JS handlers.
+          JsEngine().runCode(r"""
+            (function() {
+              var temp = ComicSource.sources.jm;
+              if (!temp) return;
+              var domains = sendMessage({ method: 'jm_ui', key: 'jm', function: 'getDomains' });
+              if (!Array.isArray(domains) || domains.length === 0) {
+                domains = ['www.cdnhth.club', 'www.cdngwc.cc', 'www.cdngwc.net', 'www.cdngwc.club'];
+              }
+              if (typeof temp.constructor !== 'undefined') {
+                temp.constructor.fallbackServers = domains;
+                temp.constructor.apiDomains = domains;
+              }
+              Object.defineProperty(temp, 'baseUrl', {
+                configurable: true,
+                get: function() {
+                  var host = sendMessage({ method: 'jm_ui', key: 'jm', function: 'getCurrentDomain' });
+                  if (typeof host === 'string' && host.length > 0) {
+                    return 'https://' + host.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+                  }
+                  return 'https://www.cdnhth.club';
+                }
+              });
+              temp.refreshApiDomains = async function(showConfirmDialog) {
+                if (showConfirmDialog) {
+                  await sendMessage({ method: 'jm_ui', key: 'jm', function: 'openDomainSelector' });
+                }
+              };
+              temp.dailyCheckIn = async function(isTask) {
+                await sendMessage({ method: 'jm_ui', key: 'jm', function: 'dailyCheckIn', isTask: !!isTask });
+              };
+            })()
+          """);
+        }
+        JsEngine().runCode("if (ComicSource.sources.$initKey && typeof ComicSource.sources.$initKey.init === 'function') ComicSource.sources.$initKey.init()");
+      } catch (e, s) {
+        log("Failed to init JS source $initKey: $e\n$s", "ComicSource",
+            LogLevel.error);
+      }
     });
 
     return source;
@@ -829,7 +869,7 @@ class ComicSourceParser {
             map[key] = value;
           }
         }
-        options.add(SearchOptions(map, element["label"],
+        options.add(SearchOptions(map, element["label"]?.toString() ?? "",
             type: _key == "ehentai" ? element["type"] ?? "select" : "select",
             defaultValue: _key == "ehentai" && element["default"] != null
                 ? (element["default"] is List

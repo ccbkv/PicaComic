@@ -160,7 +160,7 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
               max: 1.25,
               min: 0.75,
               divisions: 10,
-              value: double.parse(appdata.settings[44].split(',').elementAtOrNull(1) ?? "1.00"),
+              value: (double.tryParse(appdata.settings[44].split(',').elementAtOrNull(1) ?? "") ?? 1.0).clamp(0.75, 1.25),
               onChangeEnd: (v){
                 appdata.updateSettings();
               },
@@ -207,7 +207,7 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
                           max: 1.25,
                           min: 0.75,
                           divisions: 10,
-                          value: double.parse(appdata.settings[44].split(',').elementAtOrNull(1) ?? "1.00"),
+                          value: (double.tryParse(appdata.settings[44].split(',').elementAtOrNull(1) ?? "") ?? 1.0).clamp(0.75, 1.25),
                           overlayColor: WidgetStateColor.resolveWith(
                                   (states) => Colors.transparent),
                           onChangeEnd: (v){
@@ -261,7 +261,7 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
               max: 1.25,
               min: 0.75,
               divisions: 10,
-              value: double.parse(appdata.settings[74]),
+              value: (double.tryParse(appdata.settings[74]) ?? 1.0).clamp(0.75, 1.25),
               onChangeEnd: (v){
                 appdata.updateSettings();
               },
@@ -302,7 +302,7 @@ Widget buildExploreSettings(BuildContext context, bool popUp) {
                           max: 1.25,
                           min: 0.75,
                           divisions: 10,
-                          value: double.parse(appdata.settings[74]),
+                          value: (double.tryParse(appdata.settings[74]) ?? 1.0).clamp(0.75, 1.25),
                           overlayColor: WidgetStateColor.resolveWith(
                                   (states) => Colors.transparent),
                           onChangeEnd: (v){
@@ -342,6 +342,6 @@ Map<String, String> networkFavorites(){
   return {
     for(var source in ComicSource.sources)
       if(source.favoriteData != null)
-        source.key: source.favoriteData!.title.tl
+        source.favoriteData!.key: source.favoriteData!.title.tl
   };
 }

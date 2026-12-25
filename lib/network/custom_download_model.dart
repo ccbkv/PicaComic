@@ -180,7 +180,7 @@ class CustomDownloadingItem extends DownloadingItem {
   String get cover => comic.cover;
 
   @override
-  bool get haveEps => comic.chapters != null;
+  bool get haveEps => comic.chapters != null && comic.chapters!.length > 0;
 
   Future<Stream<DownloadProgress>> _getImage(String url) async {
     final ep = links!.keys.elementAt(downloadingEp);
@@ -244,7 +244,7 @@ class CustomDownloadingItem extends DownloadingItem {
   @override
   Future<Map<int, List<String>>> getLinks() async {
     var links = <int, List<String>>{};
-    if (comic.chapters != null) {
+    if (comic.chapters != null && comic.chapters!.length > 0) {
       var futures = <Future>[];
       for (var i in _downloadEps) {
         futures.add(getOneEp(i, links));

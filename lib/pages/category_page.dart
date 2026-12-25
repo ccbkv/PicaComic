@@ -121,21 +121,29 @@ class _AllCategoryPageState extends State<AllCategoryPage>
         .toList();
     categories = categories.where((element) => allCategories.contains(element)).toList();
 
-    // 如果分类数量发生变化，需要重新创建TabController
+    // 如果分类数量发生变化，安全延迟销毁旧 TabController 并钳制索引
     if (_tabController.length != categories.length) {
-      _tabController.dispose();
-      _tabController = TabController(
+      final oldController = _tabController;
+      final nextIndex =
+          categories.isEmpty ? 0 : oldController.index.clamp(0, categories.length - 1);
+      final newController = TabController(
         length: categories.length,
+        initialIndex: nextIndex,
         vsync: Navigator.of(context),
       );
-      
-      // 重新添加监听器
-      _tabController.addListener(() {
-        if (_tabController.indexIsChanging) {
-          // 保存当前标签索引到PageStorage
-          PageStorage.of(context).writeState(context, _tabController.index, identifier: 'category_tab_index');
+      newController.addListener(() {
+        if (newController.indexIsChanging && mounted) {
+          PageStorage.of(context).writeState(context, newController.index,
+              identifier: 'category_tab_index');
         }
       });
+      _tabController = newController;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        oldController.dispose();
+      });
+    }
+    if (categories.isNotEmpty && _fluentCurrentIndex >= categories.length) {
+      _fluentCurrentIndex = categories.length - 1;
     }
 
     if (categories.isEmpty) {

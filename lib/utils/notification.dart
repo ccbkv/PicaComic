@@ -94,34 +94,41 @@ class Notifications {
   void sendProgressNotification(
       int progress, int total, String title, String content) async {
     if (!(App.isAndroid || App.isIOS)) return;
-    await _startAndroidDownloadService(title, content);
-    AndroidNotificationDetails androidNotificationDetails =
-        AndroidNotificationDetails('download', '下载漫画'.tl,
-            channelDescription: '显示下载进度'.tl,
-            importance: Importance.low,
-            priority: Priority.low,
-            showProgress: true,
-            maxProgress: total,
-            progress: progress,
-            ongoing: true,
-            onlyAlertOnce: true,
-            autoCancel: false);
-    DarwinNotificationDetails ios = const DarwinNotificationDetails(
-        presentSound: false,
-        presentAlert: false,
-        presentBadge: false,
-        presentBanner: false);
-    NotificationDetails notificationDetails =
-        NotificationDetails(android: androidNotificationDetails, iOS: ios);
-    await flutterLocalNotificationsPlugin!.show(
-        progressId, title, content, notificationDetails,
-        payload: 'item x');
+    final plugin = flutterLocalNotificationsPlugin;
+    if (plugin == null) return;
+    try {
+      await _startAndroidDownloadService(title, content);
+      AndroidNotificationDetails androidNotificationDetails =
+          AndroidNotificationDetails('download', '下载漫画'.tl,
+              channelDescription: '显示下载进度'.tl,
+              importance: Importance.low,
+              priority: Priority.low,
+              showProgress: true,
+              maxProgress: total,
+              progress: progress,
+              ongoing: true,
+              onlyAlertOnce: true,
+              autoCancel: false);
+      DarwinNotificationDetails ios = const DarwinNotificationDetails(
+          presentSound: false,
+          presentAlert: false,
+          presentBadge: false,
+          presentBanner: false);
+      NotificationDetails notificationDetails =
+          NotificationDetails(android: androidNotificationDetails, iOS: ios);
+      await plugin.show(progressId, title, content, notificationDetails,
+          payload: 'item x');
+    } catch (_) {
+      // Ignore transient OS notification throttling / lifecycle errors.
+    }
   }
 
   void endProgress() async {
     if (!(App.isAndroid || App.isIOS)) return;
     try {
-      await flutterLocalNotificationsPlugin!.cancel(progressId);
+      await flutterLocalNotificationsPlugin?.cancel(progressId);
+    } catch (_) {
+      // ignore
     } finally {
       await _stopAndroidDownloadService();
     }
@@ -139,38 +146,50 @@ class Notifications {
 
   void sendNotification(String title, String content) async {
     if (!(App.isAndroid || App.isIOS)) return;
-    AndroidNotificationDetails androidNotificationDetails =
-        const AndroidNotificationDetails(
-      'PicaComic',
-      'notification',
-      channelDescription: 'notification',
-      importance: Importance.max,
-      priority: Priority.max,
-    );
-    DarwinNotificationDetails ios = const DarwinNotificationDetails();
-    NotificationDetails notificationDetails =
-        NotificationDetails(android: androidNotificationDetails, iOS: ios);
-    await flutterLocalNotificationsPlugin!
-        .show(1145140, title, content, notificationDetails, payload: 'item x');
+    final plugin = flutterLocalNotificationsPlugin;
+    if (plugin == null) return;
+    try {
+      AndroidNotificationDetails androidNotificationDetails =
+          const AndroidNotificationDetails(
+        'PicaComic',
+        'notification',
+        channelDescription: 'notification',
+        importance: Importance.max,
+        priority: Priority.max,
+      );
+      DarwinNotificationDetails ios = const DarwinNotificationDetails();
+      NotificationDetails notificationDetails =
+          NotificationDetails(android: androidNotificationDetails, iOS: ios);
+      await plugin.show(1145140, title, content, notificationDetails,
+          payload: 'item x');
+    } catch (_) {
+      // ignore
+    }
   }
 
   void sendUnimportantNotification(String title, String content) async {
     if (!(App.isAndroid || App.isIOS)) return;
-    AndroidNotificationDetails androidNotificationDetails =
-        const AndroidNotificationDetails(
-      'punchIN',
-      '打卡',
-      channelDescription: '打卡',
-      importance: Importance.low,
-      priority: Priority.low,
-    );
+    final plugin = flutterLocalNotificationsPlugin;
+    if (plugin == null) return;
+    try {
+      AndroidNotificationDetails androidNotificationDetails =
+          const AndroidNotificationDetails(
+        'punchIN',
+        '打卡',
+        channelDescription: '打卡',
+        importance: Importance.low,
+        priority: Priority.low,
+      );
 
-    DarwinNotificationDetails ios = const DarwinNotificationDetails(
-        presentAlert: false, presentSound: false, presentBadge: false);
+      DarwinNotificationDetails ios = const DarwinNotificationDetails(
+          presentAlert: false, presentSound: false, presentBadge: false);
 
-    NotificationDetails notificationDetails =
-        NotificationDetails(android: androidNotificationDetails, iOS: ios);
-    await flutterLocalNotificationsPlugin!
-        .show(51515568, title, content, notificationDetails, payload: 'item y');
+      NotificationDetails notificationDetails =
+          NotificationDetails(android: androidNotificationDetails, iOS: ios);
+      await plugin.show(51515568, title, content, notificationDetails,
+          payload: 'item y');
+    } catch (_) {
+      // ignore
+    }
   }
 }

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 5.1.3+46208
+version: 5.1.3-fix+46209
 environment:
   sdk: '>=3.3.0'
 
@@ -71,7 +71,7 @@ dependencies:
       ref: main
   dio_http2_adapter: 2.3.1+1
   sqlite3: 2.1.0
-  sqlite3_flutter_libs: any
+  sqlite3_flutter_libs: ">=0.5.25 <0.6.0"
   zip_flutter:
     git:
       url: https://github.com/wgh136/zip_flutter
@@ -170,6 +170,12 @@ flutter:
     - assets/tags.json
     - assets/translation.json
     - assets/init.js
+    - assets/pixibb.js
+    - assets/cosplaytele.js
+    - assets/hentaiclub.js
+    - assets/hentaicosplay.js
+    - assets/nudecosplay.js
+    - assets/xiuren.js
     - assets/tags_tw.json
     - assets/opencc.txt
     - doc/guide.zh.md

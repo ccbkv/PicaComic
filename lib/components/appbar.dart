@@ -437,6 +437,7 @@ class _FilledTabBarState extends State<FilledTabBar> {
 
   @override
   void dispose() {
+    _controller.animation?.removeListener(onTabChanged);
     super.dispose();
   }
 
@@ -760,6 +761,7 @@ class _AppTabBarState extends State<AppTabBar> {
 
   @override
   void dispose() {
+    _controller.animation?.removeListener(onTabChanged);
     super.dispose();
   }
 
@@ -816,8 +818,9 @@ class _AppTabBarState extends State<AppTabBar> {
   @override
   void didUpdateWidget(covariant AppTabBar oldWidget) {
     if (widget.controller != oldWidget.controller) {
+      _controller.animation?.removeListener(onTabChanged);
       _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
+      _controller.animation?.addListener(onTabChanged);
       initPainter();
     }
     super.didUpdateWidget(oldWidget);

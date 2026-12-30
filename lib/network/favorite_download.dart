@@ -15,31 +15,64 @@ class FavoriteDownloading extends DownloadingItem{
   FavoriteItem comic;
 
   DownloadingItem? downloadLogic;
+  bool _stopped = false;
+  bool _resolving = false;
+  int _generation = 0;
 
   @override
-  void start() async{
+  void start() async {
+    if (_stopped) return;
     if (downloadLogic != null) {
       downloadLogic!.start();
       return;
     }
+    if (_resolving) return;
     await onStart();
   }
 
   @override
-  Future<void> onStart() async{
+  void pause() {
+    _generation++;
+    _resolving = false;
+    downloadLogic?.pause();
+    super.pause();
+  }
+
+  @override
+  void stop() {
+    _stopped = true;
+    _generation++;
+    _resolving = false;
+    downloadLogic?.stop();
+    super.stop();
+  }
+
+  @override
+  Future<void> onStart() async {
+    if (_stopped || _resolving) return;
+    _resolving = true;
+    final generation = ++_generation;
     try {
-      downloadLogic = await _createDownloadLogic();
-    }
-    catch(e, s) {
+      final created = await _createDownloadLogic();
+      if (_stopped || generation != _generation) return;
+      final queue = DownloadManager().downloading;
+      if (queue.isEmpty || !identical(queue.first, this)) return;
+      downloadLogic = created;
+      super.pause();
+      queue.removeFirst();
+      queue.addFirst(created);
+      unawaited(updateInfo?.call() ?? Future.value());
+      created.start();
+    } catch (e, s) {
+      if (_stopped || generation != _generation) return;
       Log.error("Download", "$e$s");
       showToast(message: e.toString());
       onError?.call();
-      return;
+    } finally {
+      if (generation == _generation) {
+        _resolving = false;
+      }
     }
-    pause();
-    DownloadManager().downloading.removeFirst();
-    DownloadManager().downloading.addFirst(downloadLogic!);
-    downloadLogic!.start();
   }
 
   Future<DownloadingItem> _createDownloadLogic() async {

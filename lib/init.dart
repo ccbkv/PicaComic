@@ -164,7 +164,9 @@ Future<void> init() async {
 
 Future<void> _checkOldData() async {
   try {
-    if (int.parse(appdata.settings[17]) >= 4) {
+    final jmDomainsCount = appdata.appSettings.jmApiDomains.length;
+    final jmIndex = int.tryParse(appdata.settings[17]) ?? 0;
+    if (jmIndex < 0 || jmIndex >= jmDomainsCount) {
       appdata.settings[17] = '0';
     }
     if (int.parse(appdata.settings[40]) > 40) {
@@ -211,7 +213,7 @@ Future<void> _checkOldData() async {
       try {
         for (var file in io.Directory("${App.dataPath}/comic_source/cookies/")
             .listSync()) {
-          var domain = file.path.split("/").last;
+          var domain = file.path.split(io.Platform.pathSeparator).last;
           if (domain == '.domains' || domain == '.index') {
             continue;
           }

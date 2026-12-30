@@ -24,58 +24,61 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
 
   @override
   void initState() {
-    keys = appdata.settings[widget.settingsIndex].split(",");
-    keys.remove("");
+    keys = appdata.settings[widget.settingsIndex]
+        .split(",")
+        .where((e) => e.trim().isNotEmpty)
+        .toSet()
+        .toList();
     super.initState();
   }
 
-  var reorderWidgetKey = UniqueKey();
   var scrollController = ScrollController();
-  final _key = GlobalKey();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    var tiles = keys.map((e) => buildItem(e)).toList();
-
-    var view = ReorderableBuilder(
-      key: reorderWidgetKey,
+    final hasInvalid = keys.any((k) => !widget.pages.containsKey(k));
+    var view = ReorderableListView.builder(
       scrollController: scrollController,
-      longPressDelay: App.isDesktop
-          ? const Duration(milliseconds: 100)
-          : const Duration(milliseconds: 500),
-      dragChildBoxDecoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        boxShadow: const [
-          BoxShadow(
-              color: Colors.black12,
-              blurRadius: 5,
-              offset: Offset(0, 2),
-              spreadRadius: 2)
-        ],
+      buildDefaultDragHandles: false,
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).padding.bottom + 24,
       ),
-      onReorder: (reorderFunc) {
+      itemCount: keys.length,
+      onReorder: (oldIndex, newIndex) {
         setState(() {
-          keys = List.from(reorderFunc(keys));
+          if (newIndex > oldIndex) {
+            newIndex -= 1;
+          }
+          final item = keys.removeAt(oldIndex);
+          keys.insert(newIndex, item);
         });
         updateSetting();
       },
-      children: tiles,
-      builder: (children) {
-        return GridView(
-          key: _key,
-          controller: scrollController,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 1,
-            mainAxisExtent: 48,
-          ),
-          children: children,
-        );
-      },
+      itemBuilder: (context, index) => buildItem(keys[index], index),
     );
 
     return PopUpWidgetScaffold(
       title: widget.title,
       tailing: [
+        if (hasInvalid)
+          Tooltip(
+            message: "清理失效项".tl,
+            child: IconButton(
+              icon: const Icon(Icons.cleaning_services_outlined),
+              onPressed: () {
+                setState(() {
+                  keys.removeWhere((k) => !widget.pages.containsKey(k));
+                });
+                updateSetting();
+              },
+            ),
+          ),
         if (widget.helpContent != null)
           Tooltip(
             message: "帮助".tl,
@@ -84,7 +87,8 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
               onPressed: () {
                 final helpParts = widget.helpContent!.split('\n');
                 final helpTitle = helpParts[0];
-                final helpBody = helpParts.length > 1 ? helpParts[1] : '';
+                final helpBody =
+                    helpParts.length > 1 ? helpParts.skip(1).join('\n') : '';
                 showDialog(
                   context: context,
                   builder: (context) => AlertDialog(
@@ -101,48 +105,58 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
               },
             ),
           ),
-        if (keys.length < widget.pages.length)
+        if (widget.pages.keys.any((k) => !keys.contains(k)))
           IconButton(onPressed: showAddDialog, icon: const Icon(Icons.add))
       ],
       body: view,
     );
   }
 
-  Widget buildItem(String key) {
+  Widget buildItem(String key, int index) {
     Widget removeButton = Padding(
-      padding: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.only(right: 4),
       child: IconButton(
-          onPressed: () {
-            setState(() {
-              keys.remove(key);
-            });
-            updateSetting();
-          },
-          icon: const Icon(Icons.delete)),
+        tooltip: "移除".tl,
+        onPressed: () {
+          setState(() {
+            keys.removeAt(index);
+          });
+          updateSetting();
+        },
+        icon: const Icon(Icons.delete_outline),
+      ),
+    );
+
+    Widget dragHandle = ReorderableDragStartListener(
+      index: index,
+      child: const Padding(
+        padding: EdgeInsets.all(8),
+        child: Icon(Icons.drag_handle),
+      ),
     );
 
     if (App.isFluent) {
       return fluent.ListTile(
-        title: Text(widget.pages[key] ?? "(Invalid) $key"),
-        key: Key(key),
+        title: Text(widget.pages[key] ?? "(无效) $key"),
+        key: ValueKey('mpf_$key'),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             removeButton,
-            const Icon(Icons.drag_handle),
+            dragHandle,
           ],
         ),
       );
     }
 
     return ListTile(
-      title: Text(widget.pages[key] ?? "(Invalid) $key"),
-      key: Key(key),
+      title: Text(widget.pages[key] ?? "(无效) $key"),
+      key: ValueKey('mpf_$key'),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           removeButton,
-          const Icon(Icons.drag_handle),
+          dragHandle,
         ],
       ),
     );

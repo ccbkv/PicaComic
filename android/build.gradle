@@ -35,6 +35,17 @@ subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 subprojects {
+    afterEvaluate { project ->
+        def androidExt = project.extensions.findByName("android")
+        if (androidExt != null && androidExt.hasProperty("compileSdk")) {
+            def current = androidExt.compileSdk
+            if (current instanceof Number && current < 36) {
+                androidExt.compileSdk = 36
+            }
+        }
+    }
+}
+subprojects {
     project.evaluationDependsOn(':app')
 }
 

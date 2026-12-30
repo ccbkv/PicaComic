@@ -50,12 +50,17 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
         context.findAncestorStateOfType<_FavoritesPageState>()!;
     if (newFavPage != _favPage) {
       _favPage = newFavPage;
-      _favPage!.folderList = this;
+      if (!widget.withAppbar) {
+        _favPage!.folderList = this;
+      }
     }
   }
 
   @override
   void dispose() {
+    if (_favPage?.folderList == this) {
+      _favPage!.folderList = null;
+    }
     super.dispose();
   }
 

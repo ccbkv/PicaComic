@@ -716,6 +716,10 @@ class LocalFavoriteTile extends ComicTile {
                         child: FilledButton(
                           child: Text("确认".tl),
                           onPressed: () {
+                            if (folder == null) {
+                              showToast(message: "请选择文件夹".tl);
+                              return;
+                            }
                             LocalFavoritesManager().addComic(folder!, comic);
                             App.globalBack();
                           },
@@ -904,6 +908,10 @@ void copyAllTo(String source, List<FavoriteItem> comics) {
                       child: FilledButton(
                         child: Text("确认".tl),
                         onPressed: () {
+                          if (folder == null) {
+                            showToast(message: "请选择文件夹".tl);
+                            return;
+                          }
                           for (var comic in comics) {
                             LocalFavoritesManager().addComic(
                                 folder!,

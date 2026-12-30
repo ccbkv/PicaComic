@@ -174,7 +174,7 @@ base class History extends LinkedListEntry<History> {
       return history;
     }
     history = History.fromModel(model: model, ep: ep, page: page);
-    HistoryManager().addHistory(history);
+    await HistoryManager().addHistory(history);
     return history;
   }
 
@@ -184,7 +184,7 @@ base class History extends LinkedListEntry<History> {
       return history;
     }
     history = History.fromModel(model: model, ep: 0, page: 0);
-    HistoryManager().addHistory(history);
+    await HistoryManager().addHistory(history);
     return history;
   }
 }
@@ -725,7 +725,6 @@ class HistoryManager {
     }
     appdata.searchHistory.add(keyword);
     appdata.writeSearchHistory();
-    appdata.writeHistory();
   }
 }
 

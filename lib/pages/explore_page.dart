@@ -33,15 +33,44 @@ class _ExplorePageState extends State<ExplorePage>
   @override
   bool get wantKeepAlive => true; // 保持页面状态
 
-  @override
-  void initState() {
-    super.initState();
-    pages = appdata.appSettings.explorePages;
-    var all = ComicSource.sources
+  List<String> _allExplorePageTitles() {
+    return ComicSource.sources
         .map((e) => e.explorePages)
         .expand((e) => e.map((e) => e.title))
         .toList();
-    pages = pages.where((e) => all.contains(e)).toList();
+  }
+
+  void _syncPages() {
+    final all = _allExplorePageTitles();
+    pages = appdata.appSettings.explorePages
+        .where((e) => e.isNotEmpty && all.contains(e))
+        .toList();
+  }
+
+  TabController _createTabController(int length, {int initialIndex = 0}) {
+    final safeIndex = length > 0 ? initialIndex.clamp(0, length - 1) : 0;
+    final c = TabController(
+      length: length,
+      initialIndex: safeIndex,
+      vsync: this,
+    );
+    c.addListener(() {
+      if (c.indexIsChanging && mounted) {
+        // 保存当前标签索引到PageStorage
+        PageStorage.of(context).writeState(context, c.index,
+            identifier: 'explore_tab_index');
+      }
+    });
+    return c;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final all = _allExplorePageTitles();
+    pages = appdata.appSettings.explorePages
+        .where((e) => e.isNotEmpty && all.contains(e))
+        .toList();
     if (pages.isEmpty && appdata.appSettings.explorePages.isNotEmpty) {
       if (appdata.appSettings.explorePages.first.isNum) {
         // is odd data, update
@@ -50,19 +79,7 @@ class _ExplorePageState extends State<ExplorePage>
         appdata.updateSettings();
       }
     }
-    controller = TabController(
-      length: pages.length,
-      vsync: this,
-    );
-
-    // 添加监听器，在标签切换时保存状态
-    controller.addListener(() {
-      if (controller.indexIsChanging) {
-        // 保存当前标签索引到PageStorage
-        PageStorage.of(context).writeState(context, controller.index,
-            identifier: 'explore_tab_index');
-      }
-    });
+    controller = _createTabController(pages.length);
   }
 
   @override
@@ -91,12 +108,20 @@ class _ExplorePageState extends State<ExplorePage>
           77,
           _explorePages(),
           onChange: () {
+            if (!mounted) return;
             setState(() {
               final oldController = controller;
-              pages = appdata.appSettings.explorePages;
-              controller = TabController(
-                length: pages.length,
-                vsync: this,
+              final prevTitle = (oldController.length > 0 &&
+                      oldController.index >= 0 &&
+                      oldController.index < pages.length)
+                  ? pages[oldController.index]
+                  : null;
+              _syncPages();
+              final newIndex =
+                  prevTitle == null ? 0 : pages.indexOf(prevTitle);
+              controller = _createTabController(
+                pages.length,
+                initialIndex: newIndex >= 0 ? newIndex : 0,
               );
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 oldController.dispose();
@@ -114,21 +139,25 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   Widget buildEmpty() {
+    final hasAvailablePages = _explorePages().isNotEmpty;
     var msg = "没有探索页面".tl;
     msg += '\n';
-    msg += "请添加一些源".tl;
+    msg += hasAvailablePages ? "点击下方按钮添加要显示的探索页面".tl : "请添加一些源".tl;
     return NetworkError(
       message: msg,
-      retry: () => App.globalContext!.to(() => const ComicSourceSettings()),
+      retry: hasAvailablePages
+          ? addPage
+          : () => App.globalContext!.to(() => const ComicSourceSettings()),
       withAppbar: false,
-      buttonText: "管理".tl,
+      buttonText: hasAvailablePages ? "添加".tl : "管理".tl,
     );
   }
 
   void refresh() {
-    int page = controller.index;
+    if (pages.isEmpty) return;
+    int page = controller.index.clamp(0, pages.length - 1);
     String currentPageId = pages[page];
-    StateController.find<SimpleController>(tag: currentPageId).refresh();
+    StateController.findOrNull<SimpleController>(tag: currentPageId)?.refresh();
   }
 
   Widget buildFAB() => Material(
@@ -260,7 +289,7 @@ class _SingleExplorePage extends StatefulWidget {
 }
 
 class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
-  late final ExplorePageData data;
+  ExplorePageData? data;
 
   bool loading = true;
 
@@ -268,7 +297,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
 
   List<ExplorePagePart>? parts;
 
-  late final String comicSourceKey;
+  String comicSourceKey = "";
 
   int key = 0;
 
@@ -284,25 +313,34 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
         }
       }
     }
-    throw "Explore Page ${widget.title} Not Found!";
+    loading = false;
+    message = "Explore Page ${widget.title} Not Found!";
   }
 
   @override
   Widget build(BuildContext context) {
-    if (data.loadMultiPart != null) {
+    final pageData = data;
+    if (pageData == null) {
+      return NetworkError(
+        message: message ?? "Explore Page Not Found!",
+        retry: () {},
+        withAppbar: false,
+      );
+    }
+    if (pageData.loadMultiPart != null) {
       return buildMultiPart();
-    } else if (data.loadPage != null) {
+    } else if (pageData.loadPage != null) {
       return buildComicList();
-    } else if (data.loadMixed != null) {
+    } else if (pageData.loadMixed != null) {
       return _MixedExplorePage(
-        data,
+        pageData,
         comicSourceKey,
         key: ValueKey(key),
       );
-    } else if (data.overridePageBuilder != null) {
+    } else if (pageData.overridePageBuilder != null) {
       return Builder(
         builder: (context) {
-          return data.overridePageBuilder!(context);
+          return pageData.overridePageBuilder!(context);
         },
         key: ValueKey(key),
       );
@@ -314,10 +352,10 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   }
 
   Widget buildComicList() =>
-      _ComicList(data.loadPage!, tag.toString(), comicSourceKey);
+      _ComicList(data!.loadPage!, tag.toString(), comicSourceKey);
 
   void load() async {
-    var res = await data.loadMultiPart!();
+    var res = await data!.loadMultiPart!();
     loading = false;
     if (mounted) {
       setState(() {
@@ -369,12 +407,14 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
 
   @override
   void refresh() {
+    final pageData = data;
+    if (pageData == null) return;
     message = null;
-    if (data.loadMultiPart != null) {
+    if (pageData.loadMultiPart != null) {
       setState(() {
         loading = true;
       });
-    } else if (data.loadPage != null) {
+    } else if (pageData.loadPage != null) {
       StateController.findOrNull<ComicsPageLogic>(tag: tag.toString())
           ?.refresh();
     } else {
@@ -506,14 +546,17 @@ Iterable<Widget> _buildExplorePagePart(
                       if (p == c) {
                         p = null;
                       }
-                      context.to(
-                        () => CategoryComicsPage(
-                          category: c,
-                          categoryKey:
-                              ComicSource.find(sourceKey)!.categoryData!.key,
-                          param: p,
-                        ),
-                      );
+                      final categoryKey =
+                          ComicSource.find(sourceKey)?.categoryData?.key;
+                      if (categoryKey != null) {
+                        context.to(
+                          () => CategoryComicsPage(
+                            category: c,
+                            categoryKey: categoryKey,
+                            param: p,
+                          ),
+                        );
+                      }
                     }
                   },
                   child: Text("查看更多".tl),

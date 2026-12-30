@@ -150,18 +150,24 @@ class JmRecombine{
     _listen();
   }
 
-  static void _listen(){
+  static void _listen() {
     _receivePort!.listen((message) {
-      if (message is SendPort){
+      if (message is SendPort) {
         _sendPort = message;
         _pushTask();
-      } else if(message is Uint8List) {
-        _current!.completer!.complete(message);
+      } else if (message is Uint8List) {
+        final task = _current;
         _current = null;
+        if (task?.completer != null && !task!.completer!.isCompleted) {
+          task.completer!.complete(message);
+        }
         _pushTask();
-      } else if(message is Exception) {
-        _current!.completer!.completeError(message);
+      } else if (message is Exception) {
+        final task = _current;
         _current = null;
+        if (task?.completer != null && !task!.completer!.isCompleted) {
+          task.completer!.completeError(message);
+        }
         _pushTask();
       }
     });
@@ -169,21 +175,26 @@ class JmRecombine{
     _errorPort!.listen((message) {
       log("Receive error from Isolate#JmRecombine:\n$message", "Image",
           LogLevel.error);
-      _handleError();
+      _handleError(message);
     });
   }
 
-  static _handleError() async{
+  static Future<void> _handleError([Object? error]) async {
     _receivePort?.close();
     _errorPort?.close();
+    _receivePort = null;
+    _errorPort = null;
     _isolate = null;
     _sendPort = null;
-    if(_current != null) {
-      _tasks.add(_current!);
-      _current = null;
+    final failed = _current;
+    _current = null;
+    if (failed?.completer != null && !failed!.completer!.isCompleted) {
+      failed.completer!.completeError(
+        Exception("JmRecombine isolate crashed: ${error ?? 'unknown error'}"),
+      );
     }
     await Future.delayed(const Duration(milliseconds: 50));
-    if(_isolate == null && _receivePort == null){
+    if (_tasks.isNotEmpty && _isolate == null && _receivePort == null) {
       _receivePort = ReceivePort();
       await _start();
     } else {

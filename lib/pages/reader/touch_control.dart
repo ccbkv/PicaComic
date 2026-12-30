@@ -37,12 +37,13 @@ class ScrollManager {
     }
     tapLocation = null;
 
-    if (moveOffset != null && moveOffset != Offset.zero) {
+    if (moveOffset != null && moveOffset != Offset.zero && startTime != null) {
       if (moveOffset!.dx * moveOffset!.dx + moveOffset!.dy * moveOffset!.dy >
           400) {
-        final offset = moveOffset! /
-            (DateTime.now().millisecondsSinceEpoch - startTime!).toDouble() *
-            100;
+        final dt = (DateTime.now().millisecondsSinceEpoch - startTime!)
+            .clamp(1, 1000000)
+            .toDouble();
+        final offset = moveOffset! / dt * 100;
         logic.photoViewController.animatePosition?.call(
             logic.photoViewController.position,
             logic.photoViewController.position + offset);
@@ -118,12 +119,14 @@ class TapController {
       ignoreNextTap = false;
       return;
     }
-    var logic = StateController.find<ComicReadingPageLogic>();
+    var logic = StateController.findOrNull<ComicReadingPageLogic>();
+    if (logic == null) return;
 
     if (appdata.settings[55] == "1") {
       _tapDownPointer = _TapDownPointer(event.pointer);
       Future.delayed(const Duration(milliseconds: 300), () {
-        if (event.pointer == _tapDownPointer?.id) {
+        if (event.pointer == _tapDownPointer?.id &&
+            StateController.findOrNull<ComicReadingPageLogic>() != null) {
           onTapUpReplacement = _handleLongPressEnd;
           _handleLongPressStart(event.position);
         }
@@ -131,14 +134,15 @@ class TapController {
     }
 
     if (appdata.settings[9] == "4") {
-      logic.scrollManager!.tapDown(event);
+      logic.scrollManager?.tapDown(event);
     }
 
+    final globalCtx = App.globalContext;
     if (logic.tools &&
-        (event.position.dy <
-                MediaQuery.of(App.globalContext!).padding.top + 50 ||
-            MediaQuery.of(App.globalContext!).size.height - event.position.dy <
-                105 + MediaQuery.of(App.globalContext!).padding.bottom)) {
+        globalCtx != null &&
+        (event.position.dy < MediaQuery.of(globalCtx).padding.top + 50 ||
+            MediaQuery.of(globalCtx).size.height - event.position.dy <
+                105 + MediaQuery.of(globalCtx).padding.bottom)) {
       return;
     }
 
@@ -200,12 +204,13 @@ class TapController {
       return;
     }
 
-    var logic = StateController.find<ComicReadingPageLogic>();
+    var logic = StateController.findOrNull<ComicReadingPageLogic>();
+    if (logic == null) return;
 
     _tapDownPointer = null;
 
     if (appdata.settings[9] == "4") {
-      logic.scrollManager!.tapUp(detail);
+      logic.scrollManager?.tapUp(detail);
     }
 
     if (_tapOffset != null) {
@@ -229,7 +234,8 @@ class TapController {
         };
         await Future.delayed(const Duration(milliseconds: 200));
         _doubleClickRecognizer = null;
-        if (flag) {
+        if (flag &&
+            StateController.findOrNull<ComicReadingPageLogic>() != null) {
           _handleDoubleClick(detail.position);
           return;
         }
@@ -239,18 +245,25 @@ class TapController {
       }
     }
 
-    _handleClick(detail, logic, App.globalContext!);
+    final globalCtx = App.globalContext;
+    if (globalCtx != null &&
+        StateController.findOrNull<ComicReadingPageLogic>() != null) {
+      _handleClick(detail, logic, globalCtx);
+    }
   }
 
   static void onPointerMove(PointerMoveEvent event) {
-    final logic = StateController.find<ComicReadingPageLogic>();
+    final logic = StateController.findOrNull<ComicReadingPageLogic>();
+    if (logic == null) return;
     if (event.pointer == _tapDownPointer?.id) {
       _tapDownPointer!.offset += event.delta;
       if (_tapDownPointer!.getDistance() > 1) {
         _tapDownPointer = null;
       }
     }
-    if (appdata.settings[9] == "4" && logic.scrollManager!.fingers != 2) {
+    if (appdata.settings[9] == "4" &&
+        logic.scrollManager != null &&
+        logic.scrollManager!.fingers != 2) {
       logic.scrollManager!.addOffset(event.delta);
     }
   }

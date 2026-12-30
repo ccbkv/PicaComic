@@ -132,14 +132,20 @@ class ComicSource {
     }
     final path = "${App.dataPath}/comic_source";
     if (!(await Directory(path).exists())) {
-      Directory(path).create();
+      await Directory(path).create(recursive: true);
       return;
     }
     await for (var entity in Directory(path).list()) {
       if (entity is File && entity.path.endsWith(".js")) {
         try {
+          final content = await entity.readAsString();
+          if (content.trim().isEmpty) {
+            log("Skipping empty comic source ${entity.path}",
+                "ComicSource", LogLevel.warning);
+            continue;
+          }
           var source = await ComicSourceParser()
-              .parse(await entity.readAsString(), entity.absolute.path);
+              .parse(content, entity.absolute.path);
           sources.add(source);
         } catch (e, s) {
           log("Failed to load comic source ${entity.path}\n$e\n$s",
@@ -149,10 +155,26 @@ class ComicSource {
     }
   }
 
-  static Future reload() async {
-    sources.clear();
-    JsEngine().runCode("ComicSource.sources = {};");
-    await init();
+  static Future<void>? _reloadInFlight;
+
+  static Future<void> reload() async {
+    if (_reloadInFlight != null) {
+      await _reloadInFlight;
+      return;
+    }
+    final completer = Completer<void>();
+    _reloadInFlight = completer.future;
+    try {
+      sources.clear();
+      JsEngine().runCode("ComicSource.sources = {};");
+      await init();
+      completer.complete();
+    } catch (e, s) {
+      completer.completeError(e, s);
+      rethrow;
+    } finally {
+      _reloadInFlight = null;
+    }
   }
 
   /// Name of this source.
@@ -274,19 +296,31 @@ class ComicSource {
       _haveWaitingTask = false;
     }
     _isSaving = true;
-    var file = File("${App.dataPath}/comic_source/$key.data");
-    if (!await file.exists()) {
-      await file.create(recursive: true);
+    try {
+      var file = File("${App.dataPath}/comic_source/$key.data");
+      if (!await file.exists()) {
+        await file.create(recursive: true);
+      }
+      final tmp = File("${file.path}.tmp");
+      await tmp.writeAsString(jsonEncode(data), flush: true);
+      if (await file.exists()) {
+        await file.delete();
+      }
+      await tmp.rename(file.path);
+    } catch (e, s) {
+      log("Failed to save data of $key: $e\n$s", "ComicSource", LogLevel.error);
+    } finally {
+      _isSaving = false;
     }
-    await file.writeAsString(jsonEncode(data));
-    _isSaving = false;
   }
 
   Future<bool> reLogin() async {
-    if (data["account"] == null) {
+    final accountData = data["account"];
+    if (accountData is! List ||
+        accountData.length < 2 ||
+        account?.login == null) {
       return false;
     }
-    final List accountData = data["account"];
     var res = await account!.login!(accountData[0], accountData[1]);
     if (res.error) {
       Log.error("Failed to re-login", res.errorMessage ?? "Error");
@@ -642,7 +676,8 @@ class ComicChapters {
 
   static ComicChapters? fromJsonOrNull(dynamic json) {
     if (json == null) return null;
-    return ComicChapters.fromJson(json);
+    final parsed = ComicChapters.fromJson(json);
+    return parsed.length == 0 ? null : parsed;
   }
 
   Map<String, dynamic> toJson() {
@@ -676,7 +711,7 @@ class ComicChapters {
 
   int get length {
     return isGrouped
-        ? _groupedChapters!.values.map((e) => e.length).reduce((a, b) => a + b)
+        ? _groupedChapters!.values.map((e) => e.length).fold(0, (a, b) => a + b)
         : _chapters!.length;
   }
 

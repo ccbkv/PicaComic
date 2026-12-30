@@ -1,0 +1,61 @@
+{
+  "source": "https://jmcomicvv.site",
+  "updated_at": "2026-12-23T08:05:31Z",
+  "built_in": [
+    "https://18comic.vip",
+    "https://18comic.ink"
+  ],
+  "api_domains": [
+    "https://www.cdnhth.club",
+    "https://www.cdngwc.cc",
+    "https://www.cdngwc.net",
+    "https://www.cdngwc.club"
+  ],
+  "categories": [
+    {
+      "key": "international",
+      "label": "國際通用網域",
+      "domains": [
+        "https://18comic.vip"
+      ]
+    },
+    {
+      "key": "southeast_asia",
+      "label": "東南亞路線建議使用",
+      "domains": [
+        "https://jmcomic-zzz.one",
+        "https://jmcomic-zzz.org"
+      ]
+    },
+    {
+      "key": "china",
+      "label": "內地網域",
+      "domains": [
+        "https://comic18j-momo.com"
+      ]
+    },
+    {
+      "key": "first_line",
+      "label": "分流1",
+      "domains": [
+        "https://comic18j-bubu.com"
+      ]
+    },
+    {
+      "key": "second_line",
+      "label": "分流2",
+      "domains": [
+        "https://comic18j-lulu.com"
+      ]
+    }
+  ],
+  "domains": [
+    "https://18comic.vip",
+    "https://18comic.ink",
+    "https://jmcomic-zzz.one",
+    "https://jmcomic-zzz.org",
+    "https://comic18j-momo.com",
+    "https://comic18j-bubu.com",
+    "https://comic18j-lulu.com"
+  ]
+}

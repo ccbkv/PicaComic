@@ -1,0 +1,44 @@
+name: Update JM Domains
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-jm-domains
+  cancel-in-progress: false
+
+jobs:
+  update_jm_domains:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Fetch latest JM domains
+        run: python utils/fetch_jm_domains.py
+
+      - name: Commit and push if changed
+        run: |
+          if git diff --quiet jm_domains.json && [ -n "$(git ls-files jm_domains.json)" ]; then
+            echo "No domain changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add jm_domains.json
+          if git diff --cached --quiet; then
+            echo "Nothing staged to commit."
+            exit 0
+          fi
+          git commit -m "chore: update jm_domains.json"
+          git push

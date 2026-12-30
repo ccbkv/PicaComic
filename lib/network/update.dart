@@ -34,6 +34,9 @@ String get kGroupUrl => _useCodeberg
     ? "https://codeberg.org/ccbkv/PicaComicapitxt/raw/branch/main/group"
     : "https://raw.githubusercontent.com/ccbkv/PicaComicapitxt/refs/heads/main/group";
 
+const kJmDomainsListUrl =
+    "https://raw.githubusercontent.com/bainiao0706/PicaComic/refs/heads/master/jm_domains.json";
+
 String resolveComicSourceUrl(String url) {
   if (_useCodeberg && url.startsWith(_githubComicSourceRepositoryUrl)) {
     return url.replaceFirst(

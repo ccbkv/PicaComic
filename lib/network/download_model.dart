@@ -98,6 +98,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   int _retryTimes = 0;
 
+  Timer? _retryTimer;
+
   String? directory;
 
   String get path {
@@ -144,13 +146,22 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   /// retry when error
   Future<void> retry() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final key = _runtimeKey;
     _retryTimes++;
     if (_retryTimes > 4) {
       onError?.call();
       _retryTimes = 0;
     } else {
-      await Future.delayed(Duration(seconds: 2 << _retryTimes));
-      start();
+      _retryTimer = Timer(Duration(seconds: 2 << _retryTimes), () {
+        _retryTimer = null;
+        if (_runtimeKey == key &&
+            DownloadManager().isDownloading &&
+            identical(DownloadManager().downloading.firstOrNull, this)) {
+          start();
+        }
+      });
     }
   }
 
@@ -167,99 +178,214 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   final _downloading = <String, _ImageDownloadWrapper>{};
+  final _inFlightKeys = <String>{};
+  final _existingStemsCache = <int, Set<String>>{};
+  bool _scheduling = false;
+  bool _rescheduleRequested = false;
+  int _lastProgressNotifyMs = 0;
 
-  Future<void> _addDownloading(String link, int ep, int index) async {
-    var downloadTo = '';
-    var basename = '';
-    if (haveEps) {
-      downloadTo = "$path/$ep";
-      basename = index.toString();
-    } else {
-      downloadTo = path;
-      basename = index.toString();
-    }
-    if (_downloading["$ep$index"] == null ||
-        _downloading["$ep$index"]!.error != null) {
-      _downloading["$ep$index"] = _ImageDownloadWrapper(
-        await downloadImage(link),
+  void _notifyProgressThrottled() {
+    if (totalPages <= 0) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastProgressNotifyMs < 500) return;
+    _lastProgressNotifyMs = now;
+    notifications.sendProgressNotification(downloadedPages, totalPages,
+        "下载中".tl, "${downloadManager.downloading.length} Tasks");
+  }
+
+  Future<void> _addDownloading(String link, int ep, int index, int key) async {
+    final taskKey = "$ep:$index";
+    if (_runtimeKey != key || _inFlightKeys.contains(taskKey)) return;
+    final existing = _downloading[taskKey];
+    if (existing != null && existing.error == null) return;
+
+    var downloadTo = haveEps ? "$path/$ep" : path;
+    var basename = index.toString();
+
+    _inFlightKeys.add(taskKey);
+    try {
+      final stream = await downloadImage(link);
+      if (_runtimeKey != key) {
+        // Cancel immediately if task was paused/stopped while opening stream.
+        final sub = stream.listen((_) {}, onError: (_) {});
+        unawaited(sub.cancel());
+        return;
+      }
+      _downloading[taskKey] = _ImageDownloadWrapper(
+        stream,
         downloadTo,
         basename,
         onData,
-        () {
-          updateInfo?.call();
-          _scheduleTasks(ep, this.index);
+        (success) {
+          if (_runtimeKey != key) return;
+          if (success) {
+            _existingStemsCache[ep]?.add(index.toString());
+            unawaited(_scheduleTasks(ep, this.index, key).catchError((e, s) {
+              LogManager.addLog(
+                  LogLevel.error, "Download", "Schedule error: $e\n$s");
+            }));
+          }
         },
       );
+    } finally {
+      _inFlightKeys.remove(taskKey);
     }
   }
 
-  Future<void> _scheduleTasks(int ep, int index) async {
-    var urls = links![ep]!;
-    int downloading = 0;
-    for (int i = index; i < urls.length; i++) {
-      var task = _downloading["$ep$i"];
-      if (task == null || task.error != null) {
-        await _addDownloading(urls[i], ep, i);
-        downloading++;
-      } else if (!task.isFinished) {
-        downloading++;
-      }
-      if (downloading >= allowedLoadingNumber) {
-        break;
-      }
+  Future<void> _scheduleTasks(int ep, int index, int key) async {
+    if (_runtimeKey != key || links == null) return;
+    if (_scheduling) {
+      _rescheduleRequested = true;
+      return;
     }
+    _scheduling = true;
+    try {
+      do {
+        _rescheduleRequested = false;
+        if (_runtimeKey != key || links == null) break;
+        final urls = links![ep];
+        if (urls == null) break;
+        final limit = allowedLoadingNumber.clamp(1, 16);
+        int active = 0;
+        for (int i = index; i < urls.length; i++) {
+          if (_runtimeKey != key) break;
+          final taskKey = "$ep:$i";
+          if (_hasExistingPageFile(ep, i)) {
+            continue;
+          }
+          if (_inFlightKeys.contains(taskKey)) {
+            active++;
+            if (active >= limit) break;
+            continue;
+          }
+          var task = _downloading[taskKey];
+          if (task == null || task.error != null) {
+            await _addDownloading(urls[i], ep, i, key);
+            if (_runtimeKey != key) break;
+            active++;
+          } else if (!task.isFinished) {
+            active++;
+          }
+          if (active >= limit) {
+            break;
+          }
+        }
+      } while (_rescheduleRequested && _runtimeKey == key);
+    } finally {
+      _scheduling = false;
+    }
+  }
+
+  Set<String> _getExistingStems(int ep) {
+    final cached = _existingStemsCache[ep];
+    if (cached != null) return cached;
+    final stems = <String>{};
+    if (directory == null || directory!.isEmpty) return stems;
+    final dirPath = haveEps ? "$path/$ep" : path;
+    final dir = Directory(dirPath);
+    if (dir.existsSync()) {
+      try {
+        for (final entity in dir.listSync()) {
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.last;
+          final dot = name.indexOf('.');
+          if (dot > 0 && name.endsWith('.tmp')) continue;
+          final stem = dot >= 0 ? name.substring(0, dot) : name;
+          try {
+            if (entity.lengthSync() > 0) {
+              stems.add(stem);
+            }
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+    _existingStemsCache[ep] = stems;
+    return stems;
+  }
+
+  bool _hasExistingPageFile(int ep, int pageIndex) {
+    return _getExistingStems(ep).contains(pageIndex.toString());
   }
 
   /// begin or continue downloading
   void start() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _runtimeKey++;
+    _existingStemsCache.clear();
+    _inFlightKeys.clear();
     var currentKey = _runtimeKey;
     try {
       await onStart();
       if (_runtimeKey != currentKey) return;
-      notifications.sendProgressNotification(downloadedPages, totalPages,
-          "下载中".tl, "${downloadManager.downloading.length} Tasks");
 
       // get image links and cover
       links ??= await getLinks();
+      if (_runtimeKey != currentKey) return;
+      _notifyProgressThrottled();
       await downloadCover();
+      if (_runtimeKey != currentKey) return;
       runRecorder();
 
       // download images
       while (_downloadingEp < links!.length && currentKey == _runtimeKey) {
         int ep = links!.keys.elementAt(_downloadingEp);
         var urls = links![ep]!;
+        if (index < 0 || index > urls.length) {
+          index = 0;
+        }
+        // Populate existing stems once per chapter (O(N) instead of O(N^2)).
+        _getExistingStems(ep);
         while (index < urls.length && currentKey == _runtimeKey) {
-          notifications.sendProgressNotification(downloadedPages, totalPages,
-              "下载中".tl, "${downloadManager.downloading.length} Tasks");
-          await _scheduleTasks(ep, index);
+          final taskKey = "$ep:$index";
+          // Verify resumed pages actually exist on disk without retaining dummy wrappers.
+          if (_hasExistingPageFile(ep, index)) {
+            _downloading.remove(taskKey);
+            index++;
+            _downloadedNum = (_downloadedNum + 1).clamp(0, totalPages);
+            continue;
+          }
+          if (_downloading[taskKey]?.isFinished == true &&
+              !_hasExistingPageFile(ep, index)) {
+            _downloading.remove(taskKey);
+          }
+          _notifyProgressThrottled();
+          await _scheduleTasks(ep, index, currentKey);
           if (currentKey != _runtimeKey) return;
-          var task = _downloading["$ep$index"];
+          var task = _downloading[taskKey];
           if (task == null) {
             throw Exception("Task not started");
           }
           await task.wait();
+          if (currentKey != _runtimeKey) return;
           if (task.error != null) {
+            _downloading.remove(taskKey);
             throw task.error!;
           }
           if (!task.isFinished) {
+            _downloading.remove(taskKey);
             throw Exception("Task not finished");
           }
-          _downloading.remove("$ep$index");
+          _retryTimes = 0;
+          _downloading.remove(taskKey);
+          _existingStemsCache[ep]?.add(index.toString());
           index++;
-          _downloadedNum++;
-          await updateInfo?.call();
+          _downloadedNum = (_downloadedNum + 1).clamp(0, totalPages);
+          updateInfo?.call();
         }
         if (currentKey != _runtimeKey) return;
+        _downloading.clear();
+        _existingStemsCache.remove(ep);
         index = 0;
         _downloadingEp++;
-        await updateInfo?.call();
+        updateInfo?.call();
       }
 
       // finish downloading
+      if (currentKey != _runtimeKey) return;
       if (DownloadManager().downloading.firstOrNull != this) return;
-      onFinish?.call();
       _stopAllTasks();
+      onFinish?.call();
     } catch (e, s) {
       if (currentKey != _runtimeKey) return;
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");
@@ -268,46 +394,63 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   void _stopAllTasks() {
-    var shouldRemove = <String>[];
-    for(var entry in _downloading.entries) {
-      if(!entry.value.isFinished) {
+    _inFlightKeys.clear();
+    final entries = List.of(_downloading.entries);
+    for (var entry in entries) {
+      if (!entry.value.isFinished) {
         entry.value.cancel();
-        shouldRemove.add(entry.key);
+        _downloading.remove(entry.key);
       }
-    }
-    for(var key in shouldRemove) {
-      _downloading.remove(key);
     }
   }
 
   /// pause downloading
   void pause() {
     _runtimeKey++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     stopRecorder();
     notifications.endProgress();
     _stopAllTasks();
-    ImageManager.clearTasks();
+    _existingStemsCache.clear();
   }
 
   /// stop downloading
   void stop() {
     _runtimeKey++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     stopRecorder();
     _stopAllTasks();
+    _existingStemsCache.clear();
     notifications.endProgress();
     if (downloadManager.isExists(id)) {
       if (links == null) return;
       var comicPath = "$path/";
       for (var ep in links!.keys.toList()) {
-        var directory = Directory(comicPath + ep.toString());
-        if (directory.existsSync()) {
-          directory.deleteSync(recursive: true);
+        try {
+          var dir = Directory(comicPath + ep.toString());
+          if (dir.existsSync()) {
+            dir.deleteSync(recursive: true);
+          }
+        } catch (e) {
+          LogManager.addLog(
+              LogLevel.warning, "Download", "Failed to delete ep dir: $e");
         }
       }
-    } else {
-      var file = Directory(path);
-      if (file.existsSync()) {
-        file.delete(recursive: true);
+    } else if (directory != null && directory!.isNotEmpty) {
+      try {
+        var dir = Directory(path);
+        if (dir.existsSync()) {
+          unawaited(dir.delete(recursive: true).catchError((e) {
+            LogManager.addLog(
+                LogLevel.warning, "Download", "Failed to delete dir: $e");
+            return dir;
+          }));
+        }
+      } catch (e) {
+        LogManager.addLog(
+            LogLevel.warning, "Download", "Failed to delete dir: $e");
       }
     }
   }
@@ -354,12 +497,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       });
     }
     directory = map["directory"];
-    if(map["finishedTasks"] != null) {
-      var finishedTasks = List<String>.from(map["finishedTasks"]);
-      for (var task in finishedTasks) {
-        _downloading[task] = _ImageDownloadWrapper.finished();
-      }
-    }
+    // Resume verifies completed pages directly from disk via _getExistingStems,
+    // so we don't allocate stale finished wrappers for legacy finishedTasks.
   }
 
   /// get all image links
@@ -421,7 +560,7 @@ class _ImageDownloadWrapper {
 
   final void Function(int length)? onReceiveData;
 
-  final void Function()? onFinished;
+  final void Function(bool success)? onFinished;
 
   Object? error;
 
@@ -429,8 +568,44 @@ class _ImageDownloadWrapper {
 
   bool _canceled = false;
 
+  bool _settled = false;
+
+  StreamSubscription<DownloadProgress>? _subscription;
+
+  void _completeWaiters() {
+    final pending = List.of(completers);
+    completers.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) c.complete(this);
+    }
+  }
+
+  void _settle({bool notify = true}) {
+    if (_settled) return;
+    _settled = true;
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    if (!isFinished && error == null && !_canceled) {
+      error = Exception("Failed to download image");
+    }
+    if (notify && !_canceled) {
+      onFinished?.call(isFinished && error == null);
+    }
+    _completeWaiters();
+  }
+
   void cancel() {
     _canceled = true;
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    _settled = true;
+    _completeWaiters();
   }
 
   _ImageDownloadWrapper(
@@ -443,55 +618,63 @@ class _ImageDownloadWrapper {
     listen();
   }
 
-  _ImageDownloadWrapper.finished():
-    stream = const Stream.empty(),
-    path = "",
-    fileBaseName = "",
-    onReceiveData = null,
-    onFinished = null,
-    isFinished = true;
-
-  void listen() async {
-    try {
-      var last = 0;
-      await for (var progress in stream) {
-        if(_canceled) {
-          for (var c in completers) {
-            c.complete(this);
-          }
-          return;
-        }
+  void listen() {
+    var last = 0;
+    var handling = false;
+    _subscription = stream.listen(
+      (progress) async {
+        if (_canceled || _settled || handling) return;
         onReceiveData?.call(progress.currentBytes - last);
         last = progress.currentBytes;
-        if (progress.finished) {
+        if (!progress.finished) return;
+        handling = true;
+        try {
           var data = progress.data ?? await progress.getFile().readAsBytes();
-          if (data.isNotEmpty){
-            var type = detectFileType(data);
-            var file = File("$path/$fileBaseName${type.ext}");
-            if (!await file.exists()) {
-              await file.create(recursive: true);
-            }
-            await file.writeAsBytes(data);
+          if (_canceled || _settled) return;
+          if (data.isEmpty) {
+            throw Exception("Downloaded image data is empty");
           }
+          var type = detectFileType(data);
+          var file = File("$path/$fileBaseName${type.ext}");
+          var tmpFile = File("${file.path}.tmp");
+          if (!await tmpFile.parent.exists()) {
+            await tmpFile.parent.create(recursive: true);
+          }
+          await tmpFile.writeAsBytes(data, flush: true);
+          if (_canceled || _settled) {
+            try {
+              if (await tmpFile.exists()) await tmpFile.delete();
+            } catch (_) {}
+            return;
+          }
+          if (await file.exists()) {
+            await file.delete();
+          }
+          await tmpFile.rename(file.path);
           isFinished = true;
+          _settle();
+        } catch (e) {
+          error = e;
+          _settle();
         }
-      }
-    } catch (e) {
-      error = e;
-    }
-    if (!isFinished && error == null) {
-      error = Exception("Failed to download image");
-    }
-    onFinished?.call();
-    for (var c in completers) {
-      c.complete(this);
-    }
+      },
+      onError: (Object e) {
+        if (_canceled || _settled) return;
+        error = e;
+        _settle();
+      },
+      onDone: () {
+        if (_canceled || _settled || handling) return;
+        _settle();
+      },
+      cancelOnError: true,
+    );
   }
 
   var completers = <Completer<_ImageDownloadWrapper>>[];
 
   Future<_ImageDownloadWrapper> wait() {
-    if (isFinished) {
+    if (isFinished || error != null || _canceled || _settled) {
       return Future.value(this);
     }
     var completer = Completer<_ImageDownloadWrapper>();

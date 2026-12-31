@@ -2211,15 +2211,11 @@ class _LocalBuiltInPluginEntry {
   const _LocalBuiltInPluginEntry({
     required this.key,
     required this.name,
-    required this.version,
-    required this.assetPath,
     required this.fileName,
   });
 
   final String key;
   final String name;
-  final String version;
-  final String assetPath;
   final String fileName;
 }
 
@@ -2227,43 +2223,31 @@ const _localBuiltInPlugins = <_LocalBuiltInPluginEntry>[
   _LocalBuiltInPluginEntry(
     key: 'pixibb',
     name: 'PixiBB',
-    version: '1.0.0',
-    assetPath: 'assets/pixibb.js',
     fileName: 'pixibb.js',
   ),
   _LocalBuiltInPluginEntry(
     key: 'cosplaytele',
     name: 'CosplayTele',
-    version: '1.0.0',
-    assetPath: 'assets/cosplaytele.js',
     fileName: 'cosplaytele.js',
   ),
   _LocalBuiltInPluginEntry(
     key: 'hentaiclub',
     name: '绅士会所',
-    version: '1.0.0',
-    assetPath: 'assets/hentaiclub.js',
     fileName: 'hentaiclub.js',
   ),
   _LocalBuiltInPluginEntry(
     key: 'hentaicosplay',
     name: 'HentaiCosplay',
-    version: '1.0.0',
-    assetPath: 'assets/hentaicosplay.js',
     fileName: 'hentaicosplay.js',
   ),
   _LocalBuiltInPluginEntry(
     key: 'nudecosplay',
     name: 'NudeCosplay',
-    version: '1.0.0',
-    assetPath: 'assets/nudecosplay.js',
     fileName: 'nudecosplay.js',
   ),
   _LocalBuiltInPluginEntry(
     key: 'xiuren',
     name: 'XiuRen',
-    version: '1.0.0',
-    assetPath: 'assets/xiuren.js',
     fileName: 'xiuren.js',
   ),
 ];
@@ -2286,21 +2270,90 @@ class _SliverLocalBuiltInPluginsState
     extends State<_SliverLocalBuiltInPlugins> {
   String? _busyKey;
 
+  @override
+  void initState() {
+    super.initState();
+    _checkForUpdates();
+  }
+
+  Future<void> _checkForUpdates() async {
+    try {
+      await checkComicSourceUpdate();
+      if (mounted) setState(() {});
+    } catch (e) {
+      LogManager.addLog(LogLevel.error, 'ComicSourceSettings', e.toString());
+    }
+  }
+
   Future<void> _install(_LocalBuiltInPluginEntry entry) async {
     if (_busyKey != null || ComicSource.find(entry.key) != null) {
       return;
     }
     setState(() => _busyKey = entry.key);
     try {
-      final js = await rootBundle.loadString(entry.assetPath);
+      final url = await _resolvePluginUrl(entry);
+      final res = await logDio().get<String>(
+        url,
+        options: Options(responseType: ResponseType.plain),
+      );
       if (!mounted) return;
-      await widget.onAddLocal(js, entry.fileName);
+      await widget.onAddLocal(res.data!, entry.fileName);
       showToast(message: '已加入 ${entry.name}'.tl);
+      await _checkForUpdates();
     } catch (e) {
       showToast(message: e.toString());
     } finally {
       if (mounted) setState(() => _busyKey = null);
     }
+  }
+
+  Future<void> _update(
+    _LocalBuiltInPluginEntry entry,
+    ComicSource installed,
+  ) async {
+    if (_busyKey != null) return;
+    setState(() => _busyKey = entry.key);
+    try {
+      final url = await _resolvePluginUrl(entry);
+      if (!mounted) return;
+      await _ComicSourceSettingsState.update(installed, url: url);
+      if (mounted) {
+        context
+            .findAncestorStateOfType<_ComicSourceSettingsState>()
+            ?.setState(() {});
+      }
+      await _checkForUpdates();
+    } catch (e) {
+      showToast(message: e.toString());
+    } finally {
+      if (mounted) setState(() => _busyKey = null);
+    }
+  }
+
+  /// 按更新源开关从 GitHub 或 Codeberg 获取插件地址，与常用漫画源保持一致。
+  Future<String> _resolvePluginUrl(_LocalBuiltInPluginEntry entry) async {
+    final repository = kComicSourceRepositoryUrl;
+    try {
+      final response = await logDio().get<String>(
+        '${repository}index.json',
+        options: Options(responseType: ResponseType.plain),
+      );
+      final entries = jsonDecode(response.data!) as List;
+      final item = entries.firstWhereOrNull((e) => e['key'] == entry.key);
+      if (item != null) {
+        final configuredUrl = item['url']?.toString();
+        if (configuredUrl != null && configuredUrl.isURL) {
+          return resolveComicSourceUrl(configuredUrl);
+        }
+        final fileName = item['fileName']?.toString();
+        if (fileName != null && fileName.isNotEmpty) {
+          return Uri.parse(repository).resolve(fileName).toString();
+        }
+      }
+    } catch (_) {
+      // index.json 不可用时回退到仓库根目录下的文件名
+    }
+    return Uri.parse(repository).resolve(entry.fileName).toString();
   }
 
   @override
@@ -2309,7 +2362,7 @@ class _SliverLocalBuiltInPluginsState
       slivers: [
         SliverToBoxAdapter(
           child: ListTile(
-            title: Text('内置可选插件'.tl),
+            title: Text('最新可选插件,如要更多请点漫画源列表'.tl),
             subtitle: Text(
               '默认不启用，请按需手动加入或移除'.tl,
               style: Theme.of(context).textTheme.bodySmall,
@@ -2323,12 +2376,44 @@ class _SliverLocalBuiltInPluginsState
               final installed = ComicSource.sources.firstWhereOrNull(
                 (source) => source.key == entry.key && !source.isBuiltIn,
               );
+              final newVersion = ComicSource.updates[entry.key];
+              final hasUpdate = installed != null &&
+                  newVersion != null &&
+                  newVersion != installed.version;
               final isBusy = _busyKey == entry.key;
               return ListTile(
-                title: Text(entry.name),
-                subtitle: Text(
-                  '版本：v${installed?.version ?? entry.version} · ${installed == null ? '未加入' : '已加入'}',
-                  style: Theme.of(context).textTheme.bodySmall,
+                title: Wrap(
+                  spacing: 16,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(entry.name),
+                        Text(
+                          '当前版本号：${installed?.version ?? '未安装'}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                    if (hasUpdate) ...[
+                      Text(
+                        '新版本可更新：$newVersion',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed:
+                            _busyKey != null ? null : () => _update(entry, installed),
+                        child: Text(isBusy ? '更新中'.tl : '更新'.tl),
+                      ).fixHeight(32),
+                    ],
+                  ],
                 ),
                 trailing: FilledButton(
                   style: installed == null

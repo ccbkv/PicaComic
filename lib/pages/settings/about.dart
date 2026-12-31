@@ -117,6 +117,12 @@ class _AboutSettingsState extends State<AboutSettings> {
               trailing: const Icon(Icons.menu_book_outlined),
               onTap: () => GuidePage.open(context),
             ),
+             ListTile(
+              title: Text("2027年安装APK方法".tl),
+              subtitle: Text("Google对GMS设備的限制".tl),
+              trailing: const Icon(Icons.info_outline),
+              onTap: () => sideloadapk(context),
+            ),
             ListTile(
               leading: const Icon(Icons.description_outlined),
               title: const Text("开源许可证"),

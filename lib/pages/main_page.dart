@@ -183,12 +183,12 @@ class MainPageState extends State<MainPage> {
 
   // Venera-style navigation method
   void to(Widget Function() widget, {bool preventDuplicate = false}) async {
-    if (preventDuplicate) {
+    if (preventDuplicate && _observer.routes.isNotEmpty) {
       var page = widget();
       if ("/${page.runtimeType}" == _observer.routes.last.toString()) return;
     }
     await App.to(_navigatorKey!.currentContext!, widget);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   // Venera-style navigation method
@@ -358,7 +358,7 @@ class MainPageState extends State<MainPage> {
     }
 
     // Initialize with the initial page setting, not the current page state
-    _currentIndex = int.parse(appdata.settings[23]);
+    _currentIndex = (int.tryParse(appdata.settings[23]) ?? 0).clamp(0, 3);
 
     super.initState();
   }
@@ -391,7 +391,7 @@ class MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     return NaviPane(
-      initialPage: int.parse(appdata.settings[23]),
+      initialPage: (int.tryParse(appdata.settings[23]) ?? 0).clamp(0, 3),
       initialRouteBuilder: _initialNaviRouteBuilder,
       initialRouteName: _initialNaviRouteName,
       observer: _observer,

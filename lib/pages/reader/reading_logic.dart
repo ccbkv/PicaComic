@@ -116,14 +116,7 @@ class ComicReadingPageLogic extends StateController {
     }
   }
 
-  ComicReadingPageLogic(
-      this.order, this.data, int initialPage, this.updateHistory) {
-    if (initialPage <= 0) {
-      initialPage = 1;
-    }
-    pageController = _createPageController(_getPage(initialPage));
-    _index = _getIndex(initialPage);
-    order <= 0 ? order = 1 : order;
+  void _attachItemScrollListener() {
     itemScrollListener.itemPositions.addListener(() {
       if (itemScrollListener.itemPositions.value.isEmpty) {
         return;
@@ -135,6 +128,17 @@ class ComicReadingPageLogic extends StateController {
         update(["ToolBar"]);
       }
     });
+  }
+
+  ComicReadingPageLogic(
+      this.order, this.data, int initialPage, this.updateHistory) {
+    if (initialPage <= 0) {
+      initialPage = 1;
+    }
+    pageController = _createPageController(_getPage(initialPage));
+    _index = _getIndex(initialPage);
+    order <= 0 ? order = 1 : order;
+    _attachItemScrollListener();
   }
 
   PageController _createPageController(int initialPage) {
@@ -265,11 +269,14 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     if (readingMethod.index < 3) {
-      pageController.jumpToPage(index + 1);
+      if (pageController.hasClients) pageController.jumpToPage(index + 1);
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
-      scrollController.jumpTo(scrollController.position.pixels + 600);
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(scrollController.position.pixels + 600);
+      }
     } else {
-      pageController.jumpToPage(pageController.page!.round() + 1);
+      final p = pageController.hasClients ? pageController.page?.round() : null;
+      if (p != null) pageController.jumpToPage(p + 1);
     }
   }
 
@@ -279,15 +286,19 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     if (readingMethod.index < 3) {
-      pageController.jumpToPage(index - 1);
+      if (pageController.hasClients) pageController.jumpToPage(index - 1);
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
-      scrollController.jumpTo(scrollController.position.pixels - 600);
+      if (scrollController.hasClients) {
+        scrollController.jumpTo(scrollController.position.pixels - 600);
+      }
     } else {
-      pageController.jumpToPage(pageController.page!.round() - 1);
+      final p = pageController.hasClients ? pageController.page?.round() : null;
+      if (p != null) pageController.jumpToPage(p - 1);
     }
   }
 
   void jumpToPage(int i, [bool updateWidget = false]) {
+    if (length <= 0) return;
     i = i.clamp(1, length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
       itemScrollController.jumpTo(index: i - 1);
@@ -386,29 +397,35 @@ class ComicReadingPageLogic extends StateController {
 
   /// 是否处于自动翻页状态
   bool runningAutoPageTurning = false;
+  int _autoTurnToken = 0;
 
   /// 自动翻页
   void autoPageTurning() async {
-    if (index == urls.length - 1) {
+    final token = ++_autoTurnToken;
+    if (index >= urls.length - 1) {
       runningAutoPageTurning = false;
       update();
       return;
     }
-    int sec = int.parse(appdata.settings[33]);
+    int sec = int.tryParse(appdata.settings[33]) ?? 3;
     for (int i = 0; i < sec * 10; i++) {
       await Future.delayed(const Duration(milliseconds: 100));
-      if (!runningAutoPageTurning) {
+      if (!runningAutoPageTurning || token != _autoTurnToken) {
         return;
       }
     }
+    if (!runningAutoPageTurning || token != _autoTurnToken) return;
     jumpToNextPage();
     autoPageTurning();
   }
 
   void refresh_() {
+    pageController.dispose();
+    scrollController.dispose();
     pageController = _createPageController(1);
     itemScrollController = ItemScrollController();
     itemScrollListener = ItemPositionsListener.create();
+    _attachItemScrollListener();
     scrollController = ScrollController(keepScrollOffset: true);
     clearPhotoViewControllers();
     noScroll = false;

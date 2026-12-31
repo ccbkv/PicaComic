@@ -19,7 +19,7 @@ import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
 import '../../../network/jm_network/headers.dart';
 
-final jm = ComicSource.named(
+final ComicSource jm = ComicSource.named(
   name: '禁漫天堂',
   key: 'jm',
   filePath: 'built-in',
@@ -180,10 +180,14 @@ final jm = ComicSource.named(
     registerWebsite: "https://18comic.vip/signup",
     login: (account, pwd) async {
       var res = await jmNetwork.login(account, pwd);
-      var a = <String>[account, pwd];
-      var source = ComicSource.find('jm')!;
-      source.data['account'] = a;
-      source.saveData();
+      if (res.success) {
+        var source = ComicSource.find('jm') ?? jm;
+        source.data['account'] = <String>[account, pwd];
+        if (source.data['id'] != null) {
+          source.data['uid'] = source.data['id'];
+        }
+        await source.saveData();
+      }
       return res;
     },
     logout: () {
@@ -192,7 +196,7 @@ final jm = ComicSource.named(
     infoItems: [
       AccountInfoItem(
         title: "用户名",
-        data: () => ComicSource.find('jm')!.data['name'] ?? '',
+        data: () => (ComicSource.find('jm') ?? jm).data['name'] ?? '',
       ),
     ],
   ),

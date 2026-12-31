@@ -23,6 +23,7 @@ import '../../foundation/log.dart';
 import '../app_dio.dart';
 import '../http_client.dart';
 import '../res.dart';
+import '../update.dart';
 import 'headers.dart';
 import 'jm_image.dart';
 import 'jm_models.dart';
@@ -78,16 +79,22 @@ Uint8List _decodeJmResponseBytes(Uint8List data, Headers headers) {
     return data;
   }
   var decoded = data;
-  for (final encoding in encodingHeader.split(',')) {
+  for (final encoding in encodingHeader.split(',').reversed) {
     final normalized = encoding.trim().toLowerCase();
     if (normalized.isEmpty || normalized == "identity") {
       continue;
     }
     try {
       if (normalized == "gzip" || normalized == "x-gzip") {
-        decoded = Uint8List.fromList(GZipCodec().decode(decoded));
+        // Dio/HttpClient may already have transparently decompressed the body
+        // while keeping the Content-Encoding header. Check gzip magic bytes.
+        if (decoded.length >= 2 && decoded[0] == 0x1f && decoded[1] == 0x8b) {
+          decoded = Uint8List.fromList(GZipCodec().decode(decoded));
+        }
       } else if (normalized == "deflate") {
-        decoded = Uint8List.fromList(ZLibCodec().decode(decoded));
+        if (decoded.length >= 2 && decoded[0] == 0x78) {
+          decoded = Uint8List.fromList(ZLibCodec().decode(decoded));
+        }
       }
     } catch (e, s) {
       if (kDebugMode) {
@@ -101,8 +108,84 @@ Uint8List _decodeJmResponseBytes(Uint8List data, Headers headers) {
   return decoded;
 }
 
+class JmDomainGroup {
+  final String key;
+  final String label;
+  final List<String> domains;
+
+  const JmDomainGroup({
+    required this.key,
+    required this.label,
+    required this.domains,
+  });
+}
+
+class JmDomainList {
+  final List<String> builtIn;
+  final List<JmDomainGroup> groups;
+  final List<String> allDomains;
+  final List<String> apiDomains;
+  final String? updatedAt;
+
+  const JmDomainList({
+    required this.builtIn,
+    required this.groups,
+    required this.allDomains,
+    required this.apiDomains,
+    this.updatedAt,
+  });
+}
+
 class JmNetwork {
   static const baseData = "";
+
+  static const builtInDomains = <String>[
+    "https://18comic.vip",
+    "https://18comic.ink",
+  ];
+
+  /// Verified JM App JSON API endpoints (distinct from Web HTML domains above).
+  static const builtInApiDomains = <String>[
+    "https://www.cdnhth.club",
+    "https://www.cdngwc.cc",
+    "https://www.cdngwc.net",
+    "https://www.cdngwc.club",
+  ];
+
+  static bool isLikelyWebOnlyDomain(String raw) {
+    final host = extractHost(raw).toLowerCase();
+    return host == '18comic.vip' ||
+        host == '18comic.ink' ||
+        host.startsWith('jmcomic-') ||
+        host.startsWith('comic18j-') ||
+        host.endsWith('.18comic.vip') ||
+        host.endsWith('.18comic.ink');
+  }
+
+  static String normalizeDomain(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return "";
+    if (!text.startsWith("http://") && !text.startsWith("https://")) {
+      text = "https://$text";
+    }
+    while (text.endsWith('/')) {
+      text = text.substring(0, text.length - 1);
+    }
+    return text;
+  }
+
+  static String extractHost(String raw) {
+    final normalized = normalizeDomain(raw);
+    if (normalized.isEmpty) return "";
+    final uri = Uri.tryParse(normalized);
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.host;
+    }
+    return normalized
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .split('/')
+        .first;
+  }
 
   // 禁漫的cookie无需持久化储存, 因为有效期非常短
   final cookieJar = CookieJar(ignoreExpires: true);
@@ -117,14 +200,22 @@ class JmNetwork {
 
   static List<String> get domains => appdata.appSettings.jmApiDomains;
 
-  String get baseUrl => "https://${domains[int.parse(appdata.settings[17])]}";
+  /// Current Web access domain (e.g. https://18comic.vip, https://18comic.ink).
+  static String get webDomain {
+    final normalized = normalizeDomain(appdata.settings[56]);
+    return normalized.isEmpty ? builtInDomains.first : normalized;
+  }
 
-  static const domainUrls = [
-    "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
-    "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
-  ];
-
-  static const domainSecret = [100, 105, 111, 115, 102, 106, 99, 107, 119, 112, 113, 112, 100, 102, 106, 107, 118, 110, 113, 81, 106, 115, 105, 107];
+  /// Current App API base URL (must be a JSON API host, never a Web-only HTML host).
+  String get baseUrl {
+    final list = domains;
+    if (list.isEmpty) return builtInApiDomains.first;
+    var index = int.tryParse(appdata.settings[17]) ?? 0;
+    if (index < 0 || index >= list.length) {
+      index = 0;
+    }
+    return normalizeDomain(list[index]);
+  }
 
   static const kJmSecret = '185Hcomic3PAPP7R';
 
@@ -198,74 +289,203 @@ class JmNetwork {
   }
 
 
-  Future<List<String>> tryFetchAndDecrypt(String url) async {
-    var dio = Dio(
-        BaseOptions(
-          headers: {
-            ...getBaseHeaders(),
-            "user-agent": ua,
-          },
-        )
-    );
+  Future<Res<JmDomainList>> fetchDomainListFromGitHub() async {
     try {
-      var res = await dio.get(url);
-      var jsonData = json.decode(convertData(
-          res.data,
-          String.fromCharCodes(domainSecret)
-      )) as Map<String, dynamic>;
-      var domains = List<String>.from(jsonData['Server']);
-      domains = domains.sublist(0, 4);
-      return domains;
+      await setNetworkProxy();
+      final dio = logDio(BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+      ));
+      final res = await dio.get(
+        kJmDomainsListUrl,
+        options: Options(responseType: ResponseType.plain),
+      );
+      final raw = res.data;
+      final Map<String, dynamic> jsonData;
+      if (raw is String) {
+        jsonData = json.decode(raw) as Map<String, dynamic>;
+      } else if (raw is Map<String, dynamic>) {
+        jsonData = raw;
+      } else if (raw is Map) {
+        jsonData = Map<String, dynamic>.from(raw);
+      } else {
+        return const Res.error("Invalid JM domain list response");
+      }
+
+      final builtIn = <String>[];
+      final seenAll = <String>{};
+      final allDomains = <String>[];
+
+      void addAllUnique(String domain) {
+        final normalized = normalizeDomain(domain);
+        if (normalized.isNotEmpty && seenAll.add(normalized)) {
+          allDomains.add(normalized);
+        }
+      }
+
+      for (final d in builtInDomains) {
+        builtIn.add(d);
+        addAllUnique(d);
+      }
+      final rawBuiltIn = jsonData['built_in'];
+      if (rawBuiltIn is List) {
+        for (final item in rawBuiltIn) {
+          final normalized = normalizeDomain(item.toString());
+          if (normalized.isNotEmpty && !builtIn.contains(normalized)) {
+            builtIn.add(normalized);
+          }
+          addAllUnique(normalized);
+        }
+      }
+
+      final groups = <JmDomainGroup>[];
+      final rawCategories = jsonData['categories'];
+      if (rawCategories is List) {
+        for (final cat in rawCategories) {
+          if (cat is! Map) continue;
+          final key = cat['key']?.toString() ?? '';
+          final label = cat['label']?.toString() ?? key;
+          final rawDomains = cat['domains'];
+          final catDomains = <String>[];
+          final seenCat = <String>{};
+          if (rawDomains is List) {
+            for (final item in rawDomains) {
+              final normalized = normalizeDomain(item.toString());
+              if (normalized.isNotEmpty && seenCat.add(normalized)) {
+                catDomains.add(normalized);
+                addAllUnique(normalized);
+              }
+            }
+          }
+          if (catDomains.isNotEmpty) {
+            groups.add(JmDomainGroup(
+              key: key,
+              label: label,
+              domains: catDomains,
+            ));
+          }
+        }
+      }
+
+      final rawFlat = jsonData['domains'];
+      if (rawFlat is List) {
+        for (final item in rawFlat) {
+          addAllUnique(item.toString());
+        }
+      }
+
+      final apiDomains = <String>[];
+      final seenApi = <String>{};
+      final rawApi = jsonData['api_domains'];
+      if (rawApi is List) {
+        for (final item in rawApi) {
+          final normalized = normalizeDomain(item.toString());
+          if (normalized.isNotEmpty &&
+              !isLikelyWebOnlyDomain(normalized) &&
+              seenApi.add(normalized)) {
+            apiDomains.add(normalized);
+          }
+        }
+      }
+      if (apiDomains.isEmpty) {
+        apiDomains.addAll(builtInApiDomains);
+      }
+
+      return Res(JmDomainList(
+        builtIn: builtIn,
+        groups: groups,
+        allDomains: allDomains,
+        apiDomains: apiDomains,
+        updatedAt: jsonData['updated_at']?.toString(),
+      ));
     } catch (e, s) {
       if (kDebugMode) {
         print(e);
       }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
-      return [];
+      LogManager.addLog(LogLevel.error, "Network", "Fetch JM domains failed: $e\n$s");
+      return Res.error(e.toString());
     }
   }
 
-  Future<Res<dynamic>> getApiDomains() async {
-    for(String url in domainUrls) {
-      var domains = await tryFetchAndDecrypt(url);
-      if (domains.isNotEmpty) {
-        return Res(domains);
-      }
+  Future<Res<List<String>>> getApiDomains() async {
+    final res = await fetchDomainListFromGitHub();
+    if (res.error) {
+      return Res.fromErrorRes(res);
     }
-    return const Res.error("Failed to get JM api domains");
+    return Res(res.data.apiDomains);
+  }
+
+  static Future<int> probeApiDomain(String raw) async {
+    try {
+      final url = normalizeDomain(raw);
+      final time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final dio = Dio(getApiOptions(time, post: true));
+      dio.options.validateStatus = (_) => true;
+      final stopwatch = Stopwatch()..start();
+      final res = await dio
+          .post("$url/login", data: "&")
+          .timeout(const Duration(seconds: 3));
+      stopwatch.stop();
+      if (res.statusCode != 200 && res.statusCode != 401) {
+        return 9999;
+      }
+      return stopwatch.elapsedMilliseconds;
+    } catch (_) {
+      return 9999;
+    }
   }
 
   Future<int?> selectDomain() async {
+    final list = domains;
+    if (list.isEmpty) return null;
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var dio = Dio(getApiOptions(time, post: true));
-    dio.options.validateStatus = (status) {
-      return true;
-    };
+    dio.options.validateStatus = (status) => true;
+    dio.options.connectTimeout = const Duration(seconds: 8);
+    dio.options.receiveTimeout = const Duration(seconds: 8);
 
-    Completer<int?> completer = Completer();
+    final completer = Completer<int?>();
     bool passed = false;
+    int finished = 0;
 
-    for (var domain in domains) {
+    final timer = Timer(const Duration(seconds: 8), () {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+
+    for (var i = 0; i < list.length; i++) {
+      final url = normalizeDomain(list[i]);
+      final index = i;
       () async {
         try {
           var res = await dio.post(
-            "https://$domain/login",
+            "$url/login",
             data: "&",
           );
 
-          if (res.statusCode == 401 && !passed) {
+          if ((res.statusCode == 401 || res.statusCode == 200) && !passed) {
             passed = true;
-            completer.complete(domains.indexOf(domain));
+            if (!completer.isCompleted) {
+              completer.complete(index);
+            }
           }
         } catch (e) {
           if (kDebugMode) {
             LogManager.addLog(LogLevel.error, "Network", "$e");
           }
+        } finally {
+          finished++;
+          if (finished >= list.length && !completer.isCompleted) {
+            completer.complete(null);
+          }
         }
-      } ();
+      }();
     }
 
-    return completer.future;
+    final result = await completer.future;
+    timer.cancel();
+    return result;
   }
 
   ///get请求, 返回Json数据中的data
@@ -311,7 +531,9 @@ class JmNetwork {
       if (e.type != DioExceptionType.unknown) {
         return Res<String>(null, errorMessage: e.message ?? "Network Error");
       } else {
-        return Res<String>(null, errorMessage: e.toString().split("\n")[1]);
+        final lines = e.toString().split("\n");
+        return Res<String>(null,
+            errorMessage: lines.length > 1 ? lines[1] : lines.first);
       }
     } catch (e, s) {
       if (kDebugMode) {
@@ -323,7 +545,8 @@ class JmNetwork {
   }
 
   /// post请求
-  Future<Res<dynamic>> post(String url, String data) async {
+  Future<Res<dynamic>> post(String url, String data,
+      {bool isRetry = false}) async {
     try {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -332,16 +555,35 @@ class JmNetwork {
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
           data: data);
+      final rawBytes = res.data is Uint8List
+          ? res.data as Uint8List
+          : Uint8List.fromList(utf8.encode(res.data?.toString() ?? ''));
+      final decodedBytes = _decodeJmResponseBytes(rawBytes, res.headers);
+      final bodyStr = const Utf8Decoder(allowMalformed: true).convert(decodedBytes);
+      final bodyJson = const JsonDecoder().convert(bodyStr);
       if (res.statusCode == 401) {
-        return Res(null,
-            errorMessage: const JsonDecoder().convert(
-                    const Utf8Decoder().convert(res.data))["errorMsg"] ??
-                "Unknown Error".toString());
+        final message = bodyJson is Map
+            ? (bodyJson["errorMsg"]?.toString() ?? "Unknown Error")
+            : "Unknown Error";
+        if (message == "請先登入會員" &&
+            !isRetry &&
+            !url.endsWith('/login') &&
+            jm.isLogin) {
+          final relogged = await jm.reLogin();
+          if (relogged) {
+            return await post(url, data, isRetry: true);
+          }
+        }
+        return Res(null, errorMessage: message);
       }
-      var resData = convertData(
-          (const JsonDecoder()
-              .convert(const Utf8Decoder().convert(res.data)))["data"],
-          "$time$kJmSecret");
+      final payload = bodyJson is Map ? bodyJson["data"] : null;
+      if (payload is! String || payload.isEmpty) {
+        if (bodyJson is Map && bodyJson["errorMsg"] != null) {
+          return Res.error(bodyJson["errorMsg"].toString());
+        }
+        return const Res.error("Empty data");
+      }
+      var resData = convertData(payload, "$time$kJmSecret");
       return Res<dynamic>(const JsonDecoder().convert(resData));
     } on DioException catch (e) {
       if (kDebugMode) {
@@ -357,16 +599,19 @@ class JmNetwork {
         print(e);
       }
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
-      return const Res.error("Network Error");
+      return Res.error(e.toString());
     }
   }
 
-  Future<void> updateImgUrl(int index) async {
+  Future<void> updateImgUrl(int index, {bool isRetry = false}) async {
     try {
       var res = await get(
-          "$baseUrl/setting?app_img_shunt=$index"
+        "$baseUrl/setting?app_img_shunt=$index",
+        isRetry: isRetry,
       );
+      if (res.error || res.data is! Map) return;
       var url = res.data["img_host"];
+      if (url is! String || url.isEmpty) return;
       appdata.settings[86] = url;
       appdata.updateSettings();
       LogManager.addLog(LogLevel.info, "Network", "Updated JM Image URL: $url");
@@ -778,6 +1023,7 @@ class JmNetwork {
       }
     }
     _performingLogin = true;
+    bool loginOk = false;
     try {
       var res = await post("$baseUrl/login",
           "username=${Uri.encodeComponent(account)}&password=${Uri.encodeComponent(pwd)}");
@@ -786,20 +1032,25 @@ class JmNetwork {
       }
       jm.data['name'] = res.data['username'];
       jm.data['id'] = res.data['uid'];
+      jm.data['uid'] = res.data['uid'];
+      loginOk = true;
+      await jm.saveData();
       appdata.writeData();
       return const Res(true);
     } finally {
       _performingLogin = false;
-      await updateImgUrl(int.parse(appdata.settings[37]) + 1);
-      if (appdata.settings[88] == "1") {
-        var res = await dailyChk();
-        LogManager.addLog(
-            res.error ? LogLevel.error : LogLevel.info,
-            "Network",
-            res.error
-                ? "JM auto check-in failed\n${res.errorMessage}"
-                : "JM auto check-in succeed\n${res.subData}"
-        );
+      if (loginOk) {
+        await updateImgUrl(int.parse(appdata.settings[37]) + 1, isRetry: true);
+        if (appdata.settings[88] == "1") {
+          var chkRes = await dailyChk(isRetry: true);
+          LogManager.addLog(
+              chkRes.error ? LogLevel.error : LogLevel.info,
+              "Network",
+              chkRes.error
+                  ? "JM auto check-in failed\n${chkRes.errorMessage}"
+                  : "JM auto check-in succeed\n${chkRes.subData}"
+          );
+        }
       }
     }
   }
@@ -1082,32 +1333,60 @@ class JmNetwork {
     }
   }
 
-  Future<Res<bool>> dailyChk() async {
+  Future<Res<bool>> dailyChk({bool isRetry = false}) async {
     try {
-      var res = await get(
-          "$baseUrl/daily?user_id=${jm.data['id']}");
-      var dailyId = res.data['daily_id'];
-      if (res.error) {
-        return Res(null, errorMessage: res.errorMessage);
-      } else if (dailyId == null) {
-        return const Res(null, errorMessage: "daily_id not found");
+      final uid = jm.data['id']?.toString() ?? jm.data['uid']?.toString() ?? '';
+      if (uid.isEmpty) {
+        return const Res.error("无效的用户ID，请先登录");
       }
-      res = await post(
-          "$baseUrl/daily_chk",
-          "user_id=${jm.data['id']}&daily_id=$dailyId&"
+      final checkRes = await get(
+        "$baseUrl/daily?user_id=$uid",
+        isRetry: isRetry,
       );
-      String msg = res.data['msg'];
-      if (res.error) {
-        return Res(null, errorMessage: res.errorMessage);
-      } else if (msg.startsWith("今天")
-              || msg.contains("Jcoin")
-              || msg.contains("EXP")) {
-        return Res(true, subData: msg);
-      } else {
-        return Res(null, errorMessage: msg);
+      if (checkRes.error) {
+        return Res.error(checkRes.errorMessage ?? "获取签到信息失败");
       }
+      final dailyData = checkRes.data;
+      final dailyId = dailyData is Map ? dailyData['daily_id'] : null;
+      if (dailyId == null) {
+        return const Res.error("无效的签到ID，签到失败");
+      }
+      final res = await post(
+        "$baseUrl/daily_chk",
+        "user_id=$uid&daily_id=$dailyId&",
+        isRetry: isRetry,
+      );
+      if (res.error) {
+        if (!isRetry &&
+            res.errorMessage == "Empty data" &&
+            !_performingLogin &&
+            jm.data['account'] is List) {
+          final relogged = await jm.reLogin();
+          if (relogged) {
+            return await dailyChk(isRetry: true);
+          }
+        }
+        return Res.error(res.errorMessage ?? "签到失败");
+      }
+      final msg = res.data is Map ? res.data['msg']?.toString() ?? '' : '';
+      if (msg.isEmpty) {
+        return const Res.error("签到结果无效，签到失败");
+      }
+      if (msg.startsWith("今天") ||
+          msg.contains("Jcoin") ||
+          msg.contains("EXP") ||
+          msg.contains("已簽到") ||
+          msg.contains("已經簽到") ||
+          msg.contains("已签到") ||
+          msg.contains("已经签到")) {
+        jm.data['lastCheckInDate'] =
+            "${DateTime.now().year}/${DateTime.now().month}/${DateTime.now().day}";
+        await jm.saveData();
+        return Res(true, subData: msg);
+      }
+      return Res.error(msg);
     } catch (e) {
-      return Res(null, errorMessage: e.toString());
+      return Res.error(e.toString());
     }
   }
 }

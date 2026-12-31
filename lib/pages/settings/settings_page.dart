@@ -1,5 +1,6 @@
 library pica_settings;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -2277,13 +2278,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             placeholder: const Text("Select"),
           ),
         ),
-        if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
-          fluent.ListTile(
-            leading: const Icon(Icons.window),
-            title: const Text("Fluent UI"),
-            subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
-            trailing: fluent.ToggleSwitch(
-              checked: (() {
+        fluent.ListTile(
+          leading: const Icon(Icons.window),
+          title: const Text("Fluent UI"),
+          subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
+          trailing: fluent.ToggleSwitch(
+            checked: appdata.settings.length > 91 && appdata.settings[91] == "1",
+            onChanged: (b) {
+              setState(() {
                 while (appdata.settings.length <= 103) {
                   appdata.settings.add("0");
                 }
@@ -2307,7 +2309,9 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               },
             ),
           ),
-        fluent.ListTile(
+        ),
+        if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
+          fluent.ListTile(
           leading: const Icon(Icons.remove_red_eye),
           title: Text("纯黑色模式".tl),
           trailing: fluent.ToggleSwitch(

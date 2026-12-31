@@ -89,12 +89,39 @@ class LogManager {
   static final List<String> _buffer = <String>[];
   static Timer? _flushTimer;
 
+  /// 是否处于「隔离区同步写盘」模式，见 [attachIsolateLogFile]。
+  static bool _syncWrite = false;
+
+  /// 让 compute() 隔离区也能落日志。
+  ///
+  /// `compute()` 起的是一个新 isolate，而 [logFile] 是静态变量 ——
+  /// 主 isolate 里赋过值，隔离区里那份仍然是 null，[writeLog] 开头
+  /// `if (logFile == null) return;` 会把隔离区里的每一条日志静默丢弃。
+  ///
+  /// 同步合并（SyncMerge.mergeFavoriteDb）恰好整个跑在隔离区里，于是
+  /// 「收藏合并到底做了什么」在日志里完全看不见。隔离区里调用它把日志
+  /// 文件指过去，同时切到同步写盘：隔离区随 compute 回调结束就被销毁，
+  /// 500ms 的定时 flush 根本等不到。
+  static void attachIsolateLogFile(String? path) {
+    if (path == null || path.isEmpty) return;
+    try {
+      logFile = File(path);
+      _syncWrite = true;
+    } catch (_) {
+      // 指不过去就算了：日志丢了也不该影响同步本身。
+    }
+  }
+
   static void rotateLogFile(File? file) {
     flush();
     logFile = file;
     previousLogFile = null;
+    // 复位隔离区同步写标记：这个方法是主 isolate 的日志轮转入口，
+    // 万一 _syncWrite 被误置（比如 isolate 复用了静态状态），
+    // 主 isolate 会变成「每条日志都同步写盘」，性能明显变差。
+    _syncWrite = false;
     if (file == null) return;
-    final previous = File('${file.path}.previous');
+    final previous = File("${file.path}.previous");
     try {
       if (previous.existsSync()) previous.deleteSync();
       if (file.existsSync()) {
@@ -102,12 +129,19 @@ class LogManager {
         previousLogFile = previous;
       }
     } catch (e) {
-      debugPrint('Failed to keep previous logs: $e');
+      debugPrint("Failed to keep previous logs: $e");
     }
   }
 
   static void writeLog(Log log) {
     if (logFile == null) return;
+    // 隔离区：随时可能被销毁，必须立刻落盘（定时器等不到）。
+    if (_syncWrite) {
+      try {
+        logFile!.writeAsStringSync(log.toString(), mode: FileMode.append);
+      } catch (_) {}
+      return;
+    }
     _buffer.add(log.toString());
     if (log.level == LogLevel.error || _buffer.length >= 64) {
       flush();

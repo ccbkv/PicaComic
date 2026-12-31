@@ -4,8 +4,6 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
-//import 'package:file_picker_ohos/file_picker_ohos.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -25,6 +23,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/utils/io_extensions.dart';
+import 'package:pica_comic/utils/sync_merge.dart';
 import 'package:pica_comic/utils/zip_utils.dart';
 
 import '../foundation/app.dart';
@@ -445,24 +444,34 @@ Future<String> exportDataToFile(bool includeDownload, String outPath) async {
   try {
     var appdataString = const JsonEncoder().convert(appdata.toJson());
     var downloadPath = includeDownload ? DownloadManager().path : null;
-    var translationStorePath = "$path${pathSep}image_translation.db";
-    if (File(translationStorePath).existsSync()) {
+    // 导出前把所有主库的 WAL 落回主文件。
+    //
+    // 打包时是直接把 .db 文件塞进 zip（`encode.addFile(name, file.path)`），
+    // 而这些库都开着 WAL 模式：**已提交但尚未 checkpoint 的记录只存在于
+    // `-wal` 文件里，主文件里没有**。直接复制主文件就会漏掉它们 ——
+    // 表现是「备份比本机旧」，另一台设备合并完看不到最近的收藏/历史。
+    //
+    // 平时短连接关闭时 SQLite 会自动 checkpoint，窗口很小；但导出跑在
+    // compute 隔离区里，绕过了 DatabaseGateway 的串行队列，与主 isolate
+    // 的写入可能重叠。显式 checkpoint 一次，把窗口关掉。
+    //
+    // 失败不阻断导出：checkpoint 拿不到写锁时返回 SQLITE_BUSY，
+    // 这时主文件至少还是上一次 checkpoint 之后的状态，比导不出来强。
+    for (final name in const [
+      'local_favorite.db',
+      'history.db',
+      'cookies.db',
+      'image_translation.db',
+      'details_cache.db',
+    ]) {
+      final dbPath = "$path$pathSep$name";
+      if (!File(dbPath).existsSync()) continue;
       try {
-        await DatabaseGateway.instance.isolateOp(translationStorePath, (db) {
+        await DatabaseGateway.instance.isolateOp(dbPath, (db) {
           db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
         });
       } catch (e, s) {
-        Log.warning('Export Data', 'Failed to checkpoint translations: $e\n$s');
-      }
-    }
-    var detailsCachePath = "$path${pathSep}details_cache.db";
-    if (File(detailsCachePath).existsSync()) {
-      try {
-        await DatabaseGateway.instance.isolateOp(detailsCachePath, (db) {
-          db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
-        });
-      } catch (e, s) {
-        Log.warning('Export Data', 'Failed to checkpoint details cache: $e\n$s');
+        Log.warning('Export Data', 'Failed to checkpoint $name: $e\n$s');
       }
     }
     var res = await compute<List<String?>, String?>(
@@ -530,8 +539,37 @@ Future<bool> runExportData(bool includeDownload) async {
 }
 
 /// import data, filePath is used for webdav
-Future<bool> importData([String? filePath]) async {
-  final enableCheck = filePath != null;
+/// Human-readable reason for the most recent [importData] failure.
+/// Used to surface a concrete error instead of a generic "sync failed".
+String? _lastImportError;
+
+String? get lastImportError => _lastImportError;
+
+/// 最近一次导入实际发生的收藏变更数（新增或更新的条目）。
+/// 大于 0 说明本次导入让本机收藏变多了，需要把合并结果回传服务器，
+/// 否则下次其它设备同步时又会用旧备份覆盖掉这些新增收藏。
+int _lastMergeChanges = 0;
+
+/// 本次导入是否确实合并进了新数据（需要回传）。
+bool get lastImportMergedSomething => _lastMergeChanges > 0;
+
+/// Import user data from a backup file.
+///
+/// [filePath]  - the .picadata file to import. When null a file picker is shown.
+/// [force]     - when true, skip the version check entirely and always import.
+///               Manual "download data" from WebDAV must pass true, otherwise a
+///               device whose settings[46] already matches the server will
+///               silently refuse to import (the sync "deadlock" bug).
+///
+/// [mergeSettings] - 是否允许用备份里的值覆盖本机 `settings`。
+///   默认 true（正常的「下载」语义：把服务器设置同步过来）。
+///   但**上传前的预合并必须传 false** —— 那时本机设置才是用户刚改好的、
+///   要上传的那一份；若被服务器上的旧设置覆盖回去，用户就会遇到
+///   「刚改的底栏/翻页模式一上传就变回去了」。
+///   预合并只应该合并「数据」（收藏、历史、评论），不该碰设置。
+Future<bool> importData([String? filePath, bool force = false,
+    bool mergeSettings = true]) async {
+  final enableCheck = filePath != null && !force;
   var path = (await getApplicationSupportDirectory()).path;
   if (filePath == null) {
     if (PlatformUtils.isOhos) {
@@ -577,6 +615,7 @@ Future<bool> importData([String? filePath]) async {
     }
     if (filePath == null) {
       LogManager.addLog(LogLevel.error, "importData", "filePath is null");
+      _lastImportError = "未选择备份文件";
       return false;
     }
   }
@@ -588,6 +627,7 @@ Future<bool> importData([String? filePath]) async {
         "准备导入: $filePath, 存在=$exists, 大小=${size}B");
     if (!exists || size == 0) {
       LogManager.addLog(LogLevel.error, "importData", "选中的备份文件不存在或大小为0");
+      _lastImportError = "备份文件不存在或大小为 0 (下载可能未完成)";
       return false;
     }
     final raf = pickedFile.openSync();
@@ -606,9 +646,17 @@ Future<bool> importData([String? filePath]) async {
   SingleInstanceCookieJar.instance?.dispose();
   DownloadManager().dispose();
   ComicDetailsCache().close();
+  // 合并收藏是直接对 local_favorite.db 文件做 SQL 读写，先等本机所有
+  // 挂起的写入落盘，避免「刚加的收藏被合并进程覆盖掉」。
+  // 合并完成后在 finally 里通过 reloadAfterMerge() 重新加载内存快照。
+  await LocalFavoritesManager().flushForMerge();
   String data = '';
   try {
     data = await compute<List<String>, String>((data) async {
+      // 隔离区里 LogManager.logFile 是 null，日志会被**全部丢弃**（见 log.dart）。
+      // 主 isolate 把日志路径放在 data[5] 传了进来，这里接上 ——
+      // 否则下面 SyncMerge 的合并过程（以及本回调内的所有日志）都看不见。
+      LogManager.attachIsolateLogFile(data.length > 5 ? data[5] : null);
       var path = data[0];
       await extractZipFile(data[1], "$path/dataTemp");
       _flattenExtractedRoot("$path/dataTemp");
@@ -650,54 +698,114 @@ Future<bool> importData([String? filePath]) async {
       if (fileVersion <= int.parse(data[3]) && data[4] == "1") {
         return json;
       }
+      // 从这一版开始，收藏不再"整库覆盖"，改为按条目合并。
+      // 旧逻辑直接 copySync 覆盖 local_favorite.db，会让多设备各自收藏
+      // 的内容互相覆盖丢失，这里全部改为并集合并。
+      var mergedCount = 0;
       var localFavorite = File('$path/dataTemp/localFavorite');
       if (localFavorite.existsSync()) {
+        // 老版本导出的是 json 格式的 localFavorite，交给
+        // LocalFavoritesManager.readData 自己合并（它本来就是并集逻辑）。
         localFavorite.copySync('$path/localFavorite');
-      } else {
-        var localFavorite2 = File('$path/dataTemp/local_favorite.db');
-        localFavorite2.copySync('$path/local_favorite_temp.db');
+      }
+      var backupFavoriteDb = File('$path/dataTemp/local_favorite.db');
+      if (backupFavoriteDb.existsSync()) {
+        // 返回值：>0 实际新增/更新条数；0 无变化；-1 本机没有收藏库、
+        // 已整体采用备份（此时服务器上的数据已经是超集，不需要回推）。
+        final favoritesMerged = SyncMerge.mergeFavoriteDb(
+          localPath: '$path/local_favorite.db',
+          backupPath: backupFavoriteDb.path,
+        );
+        if (favoritesMerged == -1) {
+          LogManager.addLog(LogLevel.info, "importData",
+              "no local favorites db, adopted backup as-is");
+        } else if (favoritesMerged > 0) {
+          // 注意不能把 -1 累加进 mergedCount：mergedCount 用于判断
+          // 「本机是否是超集、要不要回推服务器」，负数会把判断带偏。
+          mergedCount += favoritesMerged;
+          LogManager.addLog(LogLevel.info, "importData",
+              "favorites merged, changed=$favoritesMerged");
+        }
       }
       var history = File('$path/dataTemp/history.db');
       if (history.existsSync()) {
+        // 历史本来就是合并式（HistoryManager.tryUpdateDb 按 target 去重补入）
         history.copySync('$path/history_temp.db');
       }
       var detailsCache = File('$path/dataTemp/details_cache.db');
       if (detailsCache.existsSync()) {
+        // 详情缓存是纯缓存（有 TTL、丢了会自动重新拉），覆盖没有数据风险，
+        // 覆盖反而能省掉一次全量请求。
         detailsCache.copySync('$path/details_cache.db');
       }
+      // 下面两个文件存的是**本机绝对路径 / 本机 UI 状态**，跨设备没有意义：
+      // A 机的 `/storage/emulated/0/Comic` 搬到 B 机上就是一堆不存在的目录。
+      // 所以只在「本机还没有这个文件」时（新设备首次恢复）才采用备份内容，
+      // 否则一律保留本机 —— 旧实现是 copySync 无条件覆盖。
       var localComicFolders = File('$path/dataTemp/local_comic_folders.json');
       if (localComicFolders.existsSync()) {
-        localComicFolders.copySync('$path/local_comic_folders.json');
+        var current = File('$path/local_comic_folders.json');
+        if (!current.existsSync()) {
+          localComicFolders.copySync(current.path);
+        }
       }
       var localAddComicUi = File('$path/dataTemp/local_add_comic_ui.json');
       if (localAddComicUi.existsSync()) {
-        localAddComicUi.copySync('$path/local_add_comic_ui.json');
+        var current = File('$path/local_add_comic_ui.json');
+        if (!current.existsSync()) {
+          localAddComicUi.copySync(current.path);
+        }
       }
       var comicSource = Directory('$path/dataTemp/comic_source');
       if (comicSource.existsSync()) {
-        Directory("$path/comic_source").deleteSync(recursive: true);
-        comicSource.renameSync('$path/comic_source');
+        // 合并：本机已有的书源保留，备份里新增的补进来（不再 deleteSync 清空）
+        var added = SyncMerge.mergeComicSource(
+          localDir: '$path/comic_source',
+          backupDir: comicSource.path,
+        );
+        mergedCount += added;
+        LogManager.addLog(
+            LogLevel.info, "importData", "comic_source merged, added=$added");
       }
       var cookies = File('$path/dataTemp/cookies.db');
       if (cookies.existsSync()) {
-        cookies.copySync('$path/cookies.db');
+        // 不再整库 copySync 覆盖：那会把本机刚登录好的账号冲掉，
+        // 或把 A 机的会话写到 B 机。改为按 (name, domain, path) 并集，
+        // 过期时间更晚的胜出。
+        var merged = SyncMerge.mergeCookiesDb(
+          localPath: '$path/cookies.db',
+          backupPath: cookies.path,
+        );
+        if (merged > 0) mergedCount += merged;
+        LogManager.addLog(
+            LogLevel.info, "importData", "cookies merged, changed=$merged");
       }
       var downloadData = Directory("$path/dataTemp/download");
-      if (downloadData.existsSync()) {
-        downloadPath.deleteSync(recursive: true);
-        downloadPath.createSync();
-        await moveDirectory(downloadData, downloadPath);
+      if (downloadData.existsSync() && data[2].isNotEmpty) {
+        // 不再 downloadPath.deleteSync(recursive: true) 清空本机下载目录 ——
+        // 那会把用户已经下好的漫画整批删掉。改为按相对路径补齐，
+        // 本机已有的文件保留。
+        //
+        // data[2] 为空说明拿不到下载目录（用户还没设置 / 存储不可用），
+        // 此时跳过而不是往当前工作目录里写。
+        var added = SyncMerge.mergeDirectory(
+          localDir: downloadPath.path,
+          backupDir: downloadData.path,
+        );
+        mergedCount += added;
+        LogManager.addLog(
+            LogLevel.info, "importData", "downloads merged, added=$added");
       }
       var localAddComicMarker = File('$path/dataTemp/local_add_comic.marker');
       var localAddComicData = Directory('$path/dataTemp/local_add_comic');
       if (localAddComicMarker.existsSync() || localAddComicData.existsSync()) {
         var currentLocalAddComic = Directory('$path/local_add_comic');
-        if (currentLocalAddComic.existsSync()) {
-          currentLocalAddComic.deleteSync(recursive: true);
-        }
-        currentLocalAddComic.createSync(recursive: true);
         if (localAddComicData.existsSync()) {
-          await moveDirectory(localAddComicData, currentLocalAddComic);
+          // 合并：本地添加的漫画按文件补齐，不再整目录清空
+          mergedCount += SyncMerge.mergeDirectory(
+            localDir: currentLocalAddComic.path,
+            backupDir: localAddComicData.path,
+          );
         }
       }
       for (final directoryName in ['chapter_comments', 'comic_comments']) {
@@ -705,22 +813,31 @@ Future<bool> importData([String? filePath]) async {
         final backupDirectory = Directory('$path/dataTemp/$directoryName');
         if (marker.existsSync() || backupDirectory.existsSync()) {
           final currentDirectory = Directory('$path/$directoryName');
-          if (currentDirectory.existsSync()) {
-            currentDirectory.deleteSync(recursive: true);
-          }
-          currentDirectory.createSync(recursive: true);
           if (backupDirectory.existsSync()) {
-            await moveDirectory(backupDirectory, currentDirectory);
+            // 合并：评论按文件补齐，不再整目录清空
+            mergedCount += SyncMerge.mergeDirectory(
+              localDir: currentDirectory.path,
+              backupDir: backupDirectory.path,
+            );
           }
         }
       }
+      // 记录本次合并产生的变更数，供主 isolate 判断是否需要回传服务器。
+      // 必须放在所有合并动作之后 —— 提前写会把后面的 comic_source /
+      // cookies / downloads 的新增量漏掉，导致「合并进来了却没回传」。
+      try {
+        File('$path/.last_merge_changes')
+            .writeAsStringSync(mergedCount.toString());
+      } catch (_) {}
       return json;
     }, [
       path,
       filePath,
-      DownloadManager().path!,
+      DownloadManager().path ?? "",
       appdata.settings[46],
-      (enableCheck ? "1" : "0")
+      (enableCheck ? "1" : "0"),
+      // 日志文件路径：隔离区拿不到主 isolate 的静态 logFile，靠它接上。
+      LogManager.logFile?.path ?? ""
     ]);
     var translationStoreFile = File("$path/dataTemp/image_translation.db");
     if (await translationStoreFile.exists()) {
@@ -731,34 +848,79 @@ Future<bool> importData([String? filePath]) async {
     }
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
+    _lastImportError = "解压或读取备份文件失败: $e";
+    // 合并中途失败：内存快照可能已与磁盘不一致，重载一次保证 UI 正确。
+    await LocalFavoritesManager().reloadAfterMerge();
     return false;
   } finally {
     await ComicSource.reload();
     SingleInstanceCookieJar.instance?.init();
     await DownloadManager().init();
-    Directory("$path/dataTemp").deleteSync(recursive: true);
+    try {
+      Directory("$path/dataTemp").deleteSync(recursive: true);
+    } catch (_) {}
+    // 读取隔离区写下的合并变更数（compute 不共享静态变量）
+    // 先归零：compute 里若走了「版本门控提前 return」的分支，是不会写
+    // 这个文件的；不归零就会沿用上一次导入留下的计数，误判「有新数据
+    // 需要回传服务器」。
+    _lastMergeChanges = 0;
+    try {
+      var f = File('$path/.last_merge_changes');
+      if (f.existsSync()) {
+        _lastMergeChanges = int.tryParse(f.readAsStringSync()) ?? 0;
+        f.deleteSync();
+      }
+    } catch (_) {
+      _lastMergeChanges = 0;
+    }
   }
-  var json = const JsonDecoder().convert(data);
-  int fileVersion =
-      int.parse((json["settings"] as List).elementAtOrNull(46) ?? "1");
-  int appVersion = int.parse(appdata.settings[46]);
-  if (fileVersion <= appVersion && enableCheck) {
-    LogManager.addLog(
-        LogLevel.info,
-        "Appdata",
-        "The data file version is $fileVersion, while the app data version is "
-            "$appVersion\nStop importing data");
+  // 从这里到函数结束，任何一条返回路径（JSON 解析失败 / readDataFromJson
+  // 失败 / 正常完成）都必须让内存里的收藏快照与磁盘重新对齐，
+  // 所以统一收在 finally 里；reloadAfterMerge() 本身是幂等的。
+  try {
+    var json = const JsonDecoder().convert(data);
+    int fileVersion =
+        int.parse((json["settings"] as List).elementAtOrNull(46) ?? "1");
+    int appVersion = int.parse(appdata.settings[46]);
+    if (fileVersion <= appVersion && enableCheck) {
+      LogManager.addLog(
+          LogLevel.info,
+          "Appdata",
+          "The data file version is $fileVersion, while the app data version is "
+              "$appVersion\nStop importing data");
+      // 门控生效就真的停在这里。
+      //
+      // 旧代码只打了这行日志就继续往下走，于是「导入一份比本机更旧的备份」
+      // 会跳过数据合并、却照样把 settings / firstUse 覆盖一遍 ——
+      // 用户看到的是「提示了停止导入，设置却还是被改了」。
+      _lastImportError = null;
+      return true;
+    }
+    // 调用方显式不允许合并设置时（上传前的预合并），直接跳过设置导入 ——
+    // 本机设置是用户刚改好的，不能被服务器上的旧值盖回去。
+    // 反之，设置里「本机身份」那几项（下载目录 / WebDAV 配置 / 版本号 /
+    // 生物识别）在 readDataFromJson 内部恒定保留本机值，不受这里影响。
+    var dataReadRes = await appdata.readDataFromJson(
+      json,
+      skipSettings: !mergeSettings,
+    );
+    if (!dataReadRes) {
+      LogManager.addLog(
+          LogLevel.error, "Appdata", "appdata.readDataFromJson(json) failed");
+      _lastImportError = "解析备份内容失败 (readDataFromJson)";
+      return false;
+    }
+    // 合并过程直接改了数据库文件，内存快照已过期，必须重新加载。
+    // 合并模式下不清空本机收藏：备份里已有的会被补入，本机独有的保留。
+    await LocalFavoritesManager().reloadAfterMerge();
+    await HistoryManager().tryUpdateDb();
+    _lastImportError = null;
+    return true;
+  } finally {
+    // 幂等：成功路径上面已经重载过，这里再调一次是空操作；
+    // 失败路径则靠它兜底，避免内存快照与磁盘不一致。
+    await LocalFavoritesManager().reloadAfterMerge();
   }
-  var dataReadRes = await appdata.readDataFromJson(json);
-  if (!dataReadRes) {
-    LogManager.addLog(
-        LogLevel.error, "Appdata", "appdata.readDataFromJson(json) failed");
-    return false;
-  }
-  await LocalFavoritesManager().readData();
-  LocalFavoritesManager().updateUI();
-  await HistoryManager().tryUpdateDb();
-  return true;
 }
 
 void saveLog(String log) async {
